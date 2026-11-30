@@ -1,6 +1,5 @@
-import OpenAI from 'openai';
 import { db, now } from '../db.js';
-import { env } from '../env.js';
+import { llm, forProvider, pickModel } from '../llm.js';
 import { newId, sha256 } from '../lib/ids.js';
 import { hub } from '../lib/hub.js';
 import { appendHistory, appendRow, emitBot, getBotRow, getRow, loadHistory, setLive, updateRow } from '../store.js';
@@ -11,7 +10,7 @@ import { repairHistory } from './history.js';
 import { maybeCompact, noteUsage } from './memory.js';
 import { activityFor, functionSchemas, humanizeSlug, policyFor, runComposioTool, toolMap, type ToolCtx, type ToolResult } from './tools.js';
 
-const xai = new OpenAI({ apiKey: env.xaiKey, baseURL: 'https://api.x.ai/v1', timeout: 360_000 });
+const ai = llm.client(360_000);
 
 export type Trigger =
   | { type: 'user'; text: string }
@@ -130,8 +129,7 @@ async function runTurn(botId: string, trigger: Trigger) {
     const tools = [
       ...functionSchemas(),
       ...(await composioTools(userId)),
-      { type: 'web_search' },
-      { type: 'x_search' },
+      ...llm.webSearchTools(),
     ];
 
     for (let step = 0; step < MAX_STEPS; step++) {
@@ -257,15 +255,16 @@ async function callModel(ctx: ToolCtx, tools: any[], signal: AbortSignal): Promi
   // Runs inside the bot's serial queue, so compaction can't race a turn.
   const history = await maybeCompact(botId, loadHistory(botId)).catch(() => loadHistory(botId));
   // The model is only called when no approval is pending, so every orphaned call can be repaired.
-  const input = [{ role: 'system', content: await systemPrompt(userId, botId) }, ...pruneImages(repairHistory(history))];
+  const input = [{ role: 'system', content: await systemPrompt(userId, botId) }, ...forProvider(pruneImages(repairHistory(history)))];
+  const model = pickModel(bot.effort, input);
 
   const body: any = {
-    model: env.xaiModel,
+    model,
     input,
     tools,
     reasoning: { effort: bot.effort ?? 'medium' },
     store: false,
-    include: ['reasoning.encrypted_content'],
+    ...(llm.isXai ? { include: ['reasoning.encrypted_content'] } : {}),
     prompt_cache_key: `teammates:${botId}:${bot.generation}`,
     safety_identifier: sha256(userId).slice(0, 32),
     stream: true,
@@ -273,13 +272,13 @@ async function callModel(ctx: ToolCtx, tools: any[], signal: AbortSignal): Promi
 
   let stream: any;
   try {
-    stream = await xai.responses.create(body, { signal });
+    stream = await ai.responses.create(body, { signal });
   } catch (e: any) {
     // If a Composio tool schema is rejected, retry with only our own tools.
-    if (e?.status === 400 && tools.length > functionSchemas().length + 2) {
+    if (e?.status === 400 && tools.length > functionSchemas().length + llm.webSearchTools().length) {
       console.warn('[agent] 400 with composio tools, retrying without:', e?.message);
-      body.tools = [...functionSchemas(), { type: 'web_search' }, { type: 'x_search' }];
-      stream = await xai.responses.create(body, { signal });
+      body.tools = [...functionSchemas(), ...llm.webSearchTools()];
+      stream = await ai.responses.create(body, { signal });
     } else throw e;
   }
 

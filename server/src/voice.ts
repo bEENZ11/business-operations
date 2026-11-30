@@ -3,9 +3,9 @@
 // This module mints the ephemeral secret, builds the voice agent's prompt and tools, serves the relay
 // tools, records call start/end rows, and proxies TTS (voice preview) and STT (composer dictation).
 import { Hono } from 'hono';
-import OpenAI from 'openai';
 import { db, now } from './db.js';
 import { env } from './env.js';
+import { llm } from './llm.js';
 import { newId } from './lib/ids.js';
 import type { AuthVars } from './lib/auth.js';
 import { appendRow, emitBot, getBotRow, getLive, listRoutines, listTasks, updateRow } from './store.js';
@@ -14,6 +14,16 @@ import { computerState } from './computer.js';
 import type { ActivityKind, EventBody, MessageBody, RowBody, VoiceCallRecord, VoiceOption } from './types.js';
 
 export const voiceApi = new Hono<AuthVars>();
+
+// Calls, voice previews and dictation run on xAI's realtime and speech APIs. Without an xAI key they are off;
+// /options still answers (with the built-in voice list) so the settings screen loads.
+const NEEDS_XAI = new Set(['/session', '/preview', '/stt']);
+voiceApi.use('*', async (c, next) => {
+  if (!llm.voiceAvailable && NEEDS_XAI.has(new URL(c.req.url).pathname.replace(/^.*\/voice/, ''))) {
+    return c.json({ error: 'Voice is turned off. Add an XAI_API_KEY to the server .env to use voice calls and dictation.' }, 503);
+  }
+  await next();
+});
 
 const XAI = 'https://api.x.ai/v1';
 const VOICE_MODEL = process.env.XAI_VOICE_MODEL ?? 'grok-voice-latest';
@@ -355,13 +365,13 @@ voiceApi.post('/tool', async (c) => {
   }
 });
 
-const xai = new OpenAI({ apiKey: env.xaiKey, baseURL: XAI, timeout: 45_000 });
+const ai = llm.client(45_000);
 
 async function summarizeCall(botName: string, transcript: { role: string; text: string }[], tasks: string[]): Promise<string | null> {
   if (!transcript.length && !tasks.length) return null;
   const lines = transcript.map((t) => `${t.role === 'user' ? 'User' : botName}: ${t.text}`).join('\n').slice(-12_000);
-  const res: any = await xai.responses.create({
-    model: env.xaiModel,
+  const res: any = await ai.responses.create({
+    model: llm.model,
     reasoning: { effort: 'low' },
     store: false,
     input: [

@@ -31,7 +31,18 @@ export const env = {
   appUrl: process.env.APP_URL ?? 'http://localhost:5173',
   /** Public URL of this server, used for OAuth callbacks. */
   serverUrl,
-  xaiKey: req('XAI_API_KEY'),
+  /**
+   * AI models. Set OPENROUTER_API_KEY to run the bots on OpenRouter (Qwen for everyday work, Claude for
+   * harder jobs; see llm.ts). Leave it unset to use xAI's Grok models with XAI_API_KEY, as upstream does.
+   */
+  openrouterKey: process.env.OPENROUTER_API_KEY ?? '',
+  llmBaseUrl: process.env.LLM_BASE_URL ?? 'https://openrouter.ai/api/v1',
+  llmModel: process.env.LLM_MODEL ?? 'qwen/qwen3.8-flash',
+  llmModelHeavy: process.env.LLM_MODEL_HEAVY ?? 'anthropic/claude-sonnet-5.5',
+  /** Name sent to OpenRouter so usage shows up against this app in its dashboard. */
+  appName: process.env.APP_NAME ?? 'Business Operations',
+  /** Only needed for xAI models, or for voice calls, previews and dictation. */
+  xaiKey: process.env.XAI_API_KEY ?? '',
   xaiModel: process.env.XAI_MODEL ?? 'grok-4.7',
   composioKey: req('COMPOSIO_API_KEY'),
   orgoKey: req('ORGO_API_KEY'),
@@ -61,3 +72,5 @@ export const env = {
   secureCookies: serverUrl.startsWith('https://'),
   dbPath: process.env.DB_PATH ?? defaultDbPath(),
 };
+
+if (!env.openrouterKey && !env.xaiKey) throw new Error('Missing env OPENROUTER_API_KEY (or XAI_API_KEY to use xAI models instead)');

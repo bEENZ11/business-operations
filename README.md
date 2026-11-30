@@ -18,6 +18,8 @@
 
 > Independent, unofficial open-source project. Not affiliated with or endorsed by xAI or any other company named here. See the [disclaimer](#disclaimer).
 
+> **This copy** is our private working version for the business operations project, started from [Orgo Teammates](https://github.com/nickvasilescu/orgo-teammates) (MIT). Main change so far: the bots run on OpenRouter models (Qwen plus Claude) instead of xAI's Grok.
+
 ---
 
 Give a Bot a job, connect the apps it needs, and follow its work in chat. Each Bot has a name, a look, its own memory, and a desktop you can watch or take over. Bots can work together, run recurring tasks, and talk with you over voice.
@@ -55,7 +57,8 @@ Fill in these values in `.env`:
 
 | Variable | Purpose |
 | --- | --- |
-| `XAI_API_KEY` | Grok text and voice API access |
+| `OPENROUTER_API_KEY` | AI models through OpenRouter: `LLM_MODEL` (Qwen) for everyday work, `LLM_MODEL_HEAVY` (Claude) for high-effort bots and computer work |
+| `XAI_API_KEY` | Optional. Use xAI's Grok models instead of OpenRouter, and turn on voice |
 | `COMPOSIO_API_KEY` | App connections, tool catalog, and Google sign-in |
 | `ORGO_API_KEY` | Cloud computer access |
 | `ORGO_WORKSPACE_ID` | Workspace in which to create computers |
@@ -67,7 +70,7 @@ Generate a session secret with:
 openssl rand -hex 32
 ```
 
-Paste the result into `SESSION_SECRET`. The example environment file includes the local URLs, computer size, and optional voice settings. The default text model is `grok-4.7`; change `XAI_MODEL` to use another compatible model available to your account.
+Paste the result into `SESSION_SECRET`. The example environment file includes the local URLs, computer size, and optional voice settings. With an OpenRouter key, bots use `LLM_MODEL` (default `qwen/qwen3.8-flash`) for everyday work and switch to `LLM_MODEL_HEAVY` (default `anthropic/claude-sonnet-5.5`) when they are set to high or extra-high effort, or are working on their computer screen. Check model names at openrouter.ai/models. Voice needs an `XAI_API_KEY`; without one it stays off.
 
 Keys stay on the server. Set spend limits with each provider, and never show `.env` or a provider dashboard on screen or in a recording. See [Deploying safely](SECURITY.md#deploying-safely).
 
