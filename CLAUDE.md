@@ -35,7 +35,7 @@ The full plan lives in `docs/plan/`. Read `docs/plan/README.md` for where things
 ## Working conventions
 
 - UK English in everything user-facing (bots are told to write in UK English too).
-- Keep changes small and on a branch; open a pull request into `business-ops-base` (our working branch; `main` is behind it).
+- Keep changes small and on a branch; open a pull request into `main`.
 - Run `npm run typecheck` and `npm run test:smoke` before pushing. The smoke test runs the whole chat loop against a fake Anthropic and a fake OpenRouter, so it needs no keys and costs nothing.
 - Never commit `.env`, keys, real client data or the `data/` folder.
 - Keep the MIT licence and `THIRD_PARTY_NOTICES.md` intact; this project started from Nick Vasilescu's Orgo Teammates.
