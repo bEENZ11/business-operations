@@ -16,6 +16,16 @@ function req(name: string): string {
   return v;
 }
 
+/** Which AI provider to use, and a clear error if its key is missing. */
+function llmProvider(): 'anthropic' | 'openrouter' {
+  const set = (process.env.LLM_PROVIDER ?? '').trim().toLowerCase();
+  const p = set || (process.env.ANTHROPIC_API_KEY ? 'anthropic' : process.env.OPENROUTER_API_KEY ? 'openrouter' : 'anthropic');
+  if (p !== 'anthropic' && p !== 'openrouter') throw new Error(`LLM_PROVIDER must be "anthropic" or "openrouter", not "${set}"`);
+  const key = p === 'anthropic' ? 'ANTHROPIC_API_KEY' : 'OPENROUTER_API_KEY';
+  if (!process.env[key]) throw new Error(`Missing env ${key} (needed for LLM_PROVIDER=${p}). Add it to .env.`);
+  return p;
+}
+
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 const isLoopbackUrl = (u: string) => {
   try { return LOOPBACK_HOSTS.has(new URL(u).hostname); } catch { return false; }
@@ -29,35 +39,43 @@ export const env = {
   port: Number(process.env.PORT ?? 8787),
   host,
   appUrl: process.env.APP_URL ?? 'http://localhost:5173',
-  /** Public URL of this server, used for OAuth callbacks. */
+  /** Public URL of this server, used for app-connection (OAuth) callbacks. */
   serverUrl,
-  xaiKey: req('XAI_API_KEY'),
-  xaiModel: process.env.XAI_MODEL ?? 'grok-4.7',
-  composioKey: req('COMPOSIO_API_KEY'),
-  orgoKey: req('ORGO_API_KEY'),
-  /** Orgo workspace that holds every user's box. */
-  orgoWorkspaceId: process.env.ORGO_WORKSPACE_ID ?? '',
-  /** Orgo box size for new users. */
-  orgoRamGb: Number(process.env.ORGO_RAM_GB ?? 8),
-  orgoCpu: Number(process.env.ORGO_CPU ?? 2),
-  orgoResolution: process.env.ORGO_RESOLUTION ?? '1280x800x24',
+  /**
+   * AI models (see llm.ts). LLM_PROVIDER picks Anthropic (Claude directly, ANTHROPIC_API_KEY) or OpenRouter
+   * (OPENROUTER_API_KEY). Left unset, it's Anthropic when an Anthropic key is present. The three model
+   * settings are optional; each provider has Claude Haiku, Sonnet and Opus as defaults.
+   */
+  llmProvider: llmProvider(),
+  anthropicKey: process.env.ANTHROPIC_API_KEY || undefined,
+  anthropicBaseUrl: process.env.ANTHROPIC_BASE_URL || undefined,
+  openrouterKey: process.env.OPENROUTER_API_KEY || undefined,
+  llmBaseUrl: process.env.LLM_BASE_URL ?? 'https://openrouter.ai/api/v1',
+  llmModelLight: process.env.LLM_MODEL_LIGHT || undefined,
+  llmModel: process.env.LLM_MODEL || undefined,
+  llmModelHeavy: process.env.LLM_MODEL_HEAVY || undefined,
+  /** Name sent to OpenRouter so usage shows up against this app in its dashboard. */
+  appName: process.env.APP_NAME ?? 'Business Ops',
   sessionSecret: req('SESSION_SECRET'),
   /**
-   * Passwordless email sign-in for local testing. It lets anyone sign in as any email, so it only
+   * Passwordless email sign-in for local testing (normal accounts use email and password). It lets anyone sign in as any email, so it only
    * turns on when the server listens on loopback and SERVER_URL is a localhost URL.
    */
   devLogin: process.env.DEV_LOGIN === '1' && LOOPBACK_HOSTS.has(host) && isLoopbackUrl(serverUrl),
   devLoginRequested: process.env.DEV_LOGIN === '1',
-  /** Origins allowed to send state-changing requests and open the screen relay (the web app and this server). */
+  /** Origins allowed to send state-changing requests (the web app and this server). */
   trustedOrigins: [...new Set([process.env.APP_URL ?? 'http://localhost:5173', serverUrl].map((u) => { try { return new URL(u).origin; } catch { return ''; } }).filter(Boolean))],
   /**
    * Who may create an account: comma-separated emails and/or @domains. Unset means anyone, but only
    * while SERVER_URL is a localhost URL; a public server with no list accepts no new sign-ups, because
-   * every account spends the owner's xAI, Orgo and Composio credits.
+   * every account spends the owner's OpenRouter credit.
    */
   allowedEmails: (process.env.ALLOWED_EMAILS ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
   openSignup: isLoopbackUrl(serverUrl),
   /** Mark cookies Secure when the server is reached over HTTPS. */
   secureCookies: serverUrl.startsWith('https://'),
   dbPath: process.env.DB_PATH ?? defaultDbPath(),
+  /** Where each bot's Library files are stored. */
+  filesDir: process.env.FILES_DIR ?? new URL('../../data/files', import.meta.url).pathname,
 };
+

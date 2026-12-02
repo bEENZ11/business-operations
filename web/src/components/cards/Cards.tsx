@@ -30,11 +30,11 @@ export function ApprovalCard({ body }: { body: Card<'approval'> }) {
   const { busy, error, run } = useBusy();
   const pending = body.status === 'pending';
   const decide = (d: 'allow' | 'always' | 'deny') => run(d, () => api.approve(body.approvalId, d));
-  const name = body.toolkit ? humanizeToolkit(body.toolkit) : prettyTool(body.tool);
+  const name = body.toolkitName ?? (body.toolkit ? humanizeToolkit(body.toolkit) : prettyTool(body.tool));
   return (
     <div className={`card approval-card${pending ? '' : ' is-resolved'}`}>
       <div className="card__head">
-        <ToolkitLogo name={name} logo={body.toolkit ? `https://logos.composio.dev/api/${body.toolkit.toLowerCase()}` : undefined} size={44} />
+        <ToolkitLogo name={name} logo={body.logo} size={44} />
         <div className="card__titles">
           <div className="card__title">{body.title}</div>
           <div className="card__sub">{name}</div>
@@ -115,6 +115,7 @@ export function ConnectCard({ row, body }: { row: Row; body: Card<'connect'> }) 
     const popup = openPopup('about:blank');
     try {
       const { redirectUrl } = await api.connect(body.toolkit, row.botId, row.seq);
+      if (!redirectUrl) { popup?.close(); return; }
       if (popup) popup.location.href = redirectUrl; else window.open(redirectUrl, '_blank');
       setWaiting(true);
     } catch (e) { popup?.close(); throw e; }

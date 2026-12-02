@@ -1,7 +1,7 @@
-import OpenAI from 'openai';
 import { db, now } from '../db.js';
 import '../db-config.js';
-import { appEnv, env } from '../env.js';
+import { appEnv } from '../env.js';
+import { llm } from '../llm.js';
 import { newId } from '../lib/ids.js';
 import { hub } from '../lib/hub.js';
 import { getBotRow, getLive } from '../store.js';
@@ -13,7 +13,7 @@ import { getBotRow, getLive } from '../store.js';
  *  (c) a bounded, relevance-ranked memory section for the system prompt.
  */
 
-const xai = new OpenAI({ apiKey: env.xaiKey, baseURL: 'https://api.x.ai/v1', timeout: 300_000 });
+const ai = llm.client(300_000);
 
 const num = (v: string | undefined, d: number) => (v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Number(v) : d);
 
@@ -25,8 +25,6 @@ export const memoryConfig = {
   /** Minutes without a message before consolidation runs. */
   consolidateIdleMin: num(appEnv('CONSOLIDATE_IDLE_MIN'), 10),
   consolidateSweepSec: num(appEnv('CONSOLIDATE_SWEEP_SEC'), 60),
-  /** 'auto' tries xAI /responses/compact then falls back to a summary; 'summary' skips xAI compaction. */
-  compactMethod: appEnv('COMPACT_METHOD') === 'summary' ? 'summary' : 'auto',
   /** Character budget for the memory section of the system prompt. */
   promptMemoryChars: num(appEnv('PROMPT_MEMORY_CHARS'), 4000),
 };
@@ -145,33 +143,24 @@ export function renderTranscript(items: any[], maxChars = 200_000): string {
     else if (it?.type === 'function_call_output') lines.push(`[tool result] ${textOf(it.output).slice(0, 600)}`);
     else if (it?.type === 'message' || it?.role === 'assistant') lines.push(`Assistant: ${textOf(it.content)}`);
     else if (it?.role === 'user') lines.push(`User: ${textOf(it.content)}`);
-    else if (it?.type === 'web_search_call' || it?.type === 'x_search_call') lines.push(`[${it.type}]`);
+    else if (it?.type === 'web_search_call') lines.push(`[${it.type}]`);
   }
   let out = lines.join('\n');
   if (out.length > maxChars) out = `[…earliest part cut…]\n${out.slice(-maxChars)}`;
   return out;
 }
 
-async function compactWithXai(old: any[]): Promise<any[]> {
-  const res: any = await xai.post('/responses/compact', { body: { model: env.xaiModel, input: old } });
-  const out = (res?.output ?? []) as any[];
-  if (!out.length || !out.some((o) => o?.type === 'compaction' || o?.encrypted_content || o?.role)) throw new Error('compact returned no items');
-  return out;
-}
-
 async function compactWithSummary(old: any[]): Promise<any[]> {
   const transcript = renderTranscript(old);
-  const res: any = await xai.responses.create({
-    model: env.xaiModel,
+  const res: any = await ai.responses.create({
+    model: llm.lightModel,
     input: [{ role: 'system', content: SUMMARY_PROMPT }, { role: 'user', content: transcript }],
     store: false,
     reasoning: { effort: 'low' },
   } as any);
   const text = String(res.output_text ?? '').trim();
   if (!text) throw new Error('summary was empty');
-  // Earlier xAI compaction items can't be read back as text, so carry them over unchanged.
-  const carried = old.filter((it) => it?.type === 'compaction');
-  return [...carried, { role: 'user', content: `[Automatic summary of the earlier conversation, made to save space. Treat it as your own notes.]\n${text}` }];
+  return [{ role: 'user', content: `[Automatic summary of the earlier conversation, made to save space. Treat it as your own notes.]\n${text}` }];
 }
 
 const compactCooldown = new Map<string, number>();
@@ -201,21 +190,14 @@ export async function maybeCompact(botId: string, items: any[], opts: { force?: 
 
   const bot = getBotRow(botId);
   const t0 = Date.now();
-  let method = 'xai-compact';
+  const method = 'summary';
   let replaced: any[];
   try {
-    if (memoryConfig.compactMethod === 'summary') throw new Error('xAI compaction disabled by TEAMMATES_COMPACT_METHOD=summary');
-    replaced = await compactWithXai(old);
+    replaced = await compactWithSummary(old);
   } catch (e: any) {
-    console.warn(`[memory] compact via /responses/compact failed for ${botId}: ${e?.message ?? e}; falling back to a summary`);
-    method = 'summary';
-    try {
-      replaced = await compactWithSummary(old);
-    } catch (e2: any) {
-      console.error(`[memory] summary fallback failed for ${botId}: ${e2?.message ?? e2}`);
-      compactCooldown.set(botId, now() + 10 * 60_000);
-      return items;
-    }
+    console.error(`[memory] summary failed for ${botId}: ${e?.message ?? e}`);
+    compactCooldown.set(botId, now() + 10 * 60_000);
+    return items;
   }
 
   const next = [...replaced, ...keep];
@@ -296,8 +278,8 @@ export async function consolidateBot(botId: string, opts: { upTo?: number } = {}
   if (transcript.length > 24_000) transcript = transcript.slice(-24_000);
 
   const existing = (db.prepare('SELECT text FROM memories WHERE bot_id=? ORDER BY created_at DESC LIMIT 200').all(botId) as any[]).map((m) => m.text as string);
-  const res: any = await xai.responses.create({
-    model: env.xaiModel,
+  const res: any = await ai.responses.create({
+    model: llm.lightModel,
     input: [
       { role: 'system', content: CONSOLIDATE_PROMPT },
       { role: 'user', content: `EXISTING MEMORIES:\n${existing.length ? existing.map((t) => `- ${t}`).join('\n') : '(none)'}\n\nRECENT CONVERSATION:\n${transcript}` },

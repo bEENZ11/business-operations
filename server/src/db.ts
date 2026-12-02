@@ -22,25 +22,6 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS login_attempts (
-  id TEXT PRIMARY KEY,
-  provisional_user_id TEXT NOT NULL,
-  connected_account_id TEXT,
-  created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS computers (
-  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-  orgo_id TEXT,
-  status TEXT NOT NULL DEFAULT 'absent',
-  error TEXT,
-  updated_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS screens (
-  bot_id TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL,
-  screen_id TEXT NOT NULL,
-  last_used_at INTEGER NOT NULL
-);
 CREATE TABLE IF NOT EXISTS bots (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -132,10 +113,6 @@ CREATE TABLE IF NOT EXISTS skills (
   body TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS composio_sessions (
-  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-  session_id TEXT NOT NULL
-);
 `);
 
 // Idempotent column migrations for tables that predate a column.
@@ -143,8 +120,7 @@ function addColumn(table: string, col: string, ddl: string) {
   const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
   if (!cols.some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`);
 }
-addColumn('bots', 'voice', "TEXT NOT NULL DEFAULT 'luna'");
-addColumn('bots', 'voice_speed', 'REAL NOT NULL DEFAULT 1');
-addColumn('bots', 'voice_language', "TEXT NOT NULL DEFAULT 'auto'");
+/** scrypt hash for email-and-password sign-in (see lib/passwords.ts); empty for dev-login accounts. */
+addColumn('users', 'password_hash', "TEXT NOT NULL DEFAULT ''");
 
 export const now = () => Date.now();

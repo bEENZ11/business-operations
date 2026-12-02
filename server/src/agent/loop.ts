@@ -1,17 +1,16 @@
-import OpenAI from 'openai';
 import { db, now } from '../db.js';
-import { env } from '../env.js';
+import { llm, forProvider, pickModel } from '../llm.js';
 import { newId, sha256 } from '../lib/ids.js';
 import { hub } from '../lib/hub.js';
 import { appendHistory, appendRow, emitBot, getBotRow, getRow, loadHistory, setLive, updateRow } from '../store.js';
 import type { MessageBody, ToolCallBody } from '../types.js';
-import { composioTools, toolkitInfo } from '../composio.js';
+import { getIntegration, integrationSchemas } from '../integrations/index.js';
 import { systemPrompt } from './prompt.js';
 import { repairHistory } from './history.js';
 import { maybeCompact, noteUsage } from './memory.js';
-import { activityFor, functionSchemas, humanizeSlug, policyFor, runComposioTool, toolMap, type ToolCtx, type ToolResult } from './tools.js';
+import { activityFor, functionSchemas, policyFor, runIntegrationTool, toolMap, type ToolCtx, type ToolResult } from './tools.js';
 
-const xai = new OpenAI({ apiKey: env.xaiKey, baseURL: 'https://api.x.ai/v1', timeout: 360_000 });
+const ai = llm.client(360_000);
 
 export type Trigger =
   | { type: 'user'; text: string }
@@ -129,9 +128,8 @@ async function runTurn(botId: string, trigger: Trigger) {
 
     const tools = [
       ...functionSchemas(),
-      ...(await composioTools(userId)),
-      { type: 'web_search' },
-      { type: 'x_search' },
+      ...(await integrationSchemas(userId)),
+      ...llm.webSearchTools(),
     ];
 
     for (let step = 0; step < MAX_STEPS; step++) {
@@ -186,7 +184,7 @@ async function processCalls(ctx: ToolCtx, st: PendingState): Promise<boolean> {
     } else if (decision === 'ask') {
       const pol = policyFor(userId, c.name, args);
       const approvalId = newId('apr');
-      const tk = pol.toolkit ? await toolkitInfo(pol.toolkit) : undefined;
+      const tk = pol.toolkit ? getIntegration(pol.toolkit) : undefined;
       const card = appendRow(botId, 'card', {
         type: 'card', card: 'approval', approvalId, title: `Allow ${getBotRow(botId).name} to ${pol.title.split(': ')[1] ?? pol.title}?`,
         detail: describeArgs(args), tool: pol.key, toolkit: pol.toolkit, toolkitName: tk?.name, logo: tk?.logo, args, status: 'pending',
@@ -195,7 +193,7 @@ async function processCalls(ctx: ToolCtx, st: PendingState): Promise<boolean> {
       updateRow(botId, c.rowSeq, { ...body, status: 'awaiting-approval' });
       st.approvalId = approvalId;
       db.prepare('INSERT OR REPLACE INTO pending_turns(bot_id,state) VALUES (?,?)').run(botId, JSON.stringify(st));
-      setLive(botId, { isRunning: false, activity: { kind: 'waiting_for_you', since: now() }, awaiting: { reason: humanizeSlug(pol.key), since: now() } });
+      setLive(botId, { isRunning: false, activity: { kind: 'waiting_for_you', since: now() }, awaiting: { reason: pol.title, since: now() } });
       hub.emit(userId, { type: 'tasks', botId });
       return true;
     }
@@ -207,11 +205,11 @@ async function processCalls(ctx: ToolCtx, st: PendingState): Promise<boolean> {
     } else {
       const act = activityFor(c.name);
       const pol = policyFor(userId, c.name, args);
-      const detail = c.name === 'send_to_bot' ? String(args.bot_name ?? '') : !toolMap.has(c.name) && pol.toolkit ? (await toolkitInfo(pol.toolkit))?.name ?? pol.toolkit : undefined;
+      const detail = c.name === 'send_to_bot' ? String(args.bot_name ?? '') : !toolMap.has(c.name) && pol.toolkit ? getIntegration(pol.toolkit)?.name ?? pol.toolkit : undefined;
       setLive(botId, { isRunning: true, activity: { kind: c.name === 'send_to_bot' ? 'messaging_named' : act.kind, detail, since: now() }, awaiting: null });
       try {
         const impl = toolMap.get(c.name);
-        res = impl ? await impl.impl(args, { ...ctx, depth: st.depth }) : await runComposioTool(ctx, c.name, args);
+        res = impl ? await impl.impl(args, { ...ctx, depth: st.depth }) : await runIntegrationTool(ctx, c.name, args);
         updateRow(botId, c.rowSeq, { ...body, status: 'done', summary: res.summary });
       } catch (e: any) {
         res = { output: `Tool error: ${e?.message ?? e}` };
@@ -257,15 +255,15 @@ async function callModel(ctx: ToolCtx, tools: any[], signal: AbortSignal): Promi
   // Runs inside the bot's serial queue, so compaction can't race a turn.
   const history = await maybeCompact(botId, loadHistory(botId)).catch(() => loadHistory(botId));
   // The model is only called when no approval is pending, so every orphaned call can be repaired.
-  const input = [{ role: 'system', content: await systemPrompt(userId, botId) }, ...pruneImages(repairHistory(history))];
+  const input = [{ role: 'system', content: await systemPrompt(userId, botId) }, ...forProvider(pruneImages(repairHistory(history)))];
+  const model = pickModel(bot.effort, input);
 
   const body: any = {
-    model: env.xaiModel,
+    model,
     input,
     tools,
     reasoning: { effort: bot.effort ?? 'medium' },
     store: false,
-    include: ['reasoning.encrypted_content'],
     prompt_cache_key: `teammates:${botId}:${bot.generation}`,
     safety_identifier: sha256(userId).slice(0, 32),
     stream: true,
@@ -273,13 +271,13 @@ async function callModel(ctx: ToolCtx, tools: any[], signal: AbortSignal): Promi
 
   let stream: any;
   try {
-    stream = await xai.responses.create(body, { signal });
+    stream = await ai.responses.create(body, { signal });
   } catch (e: any) {
-    // If a Composio tool schema is rejected, retry with only our own tools.
-    if (e?.status === 400 && tools.length > functionSchemas().length + 2) {
-      console.warn('[agent] 400 with composio tools, retrying without:', e?.message);
-      body.tools = [...functionSchemas(), { type: 'web_search' }, { type: 'x_search' }];
-      stream = await xai.responses.create(body, { signal });
+    // If an app-connection tool schema is rejected, retry with only our own tools.
+    if (e?.status === 400 && tools.length > functionSchemas().length + llm.webSearchTools().length) {
+      console.warn('[agent] 400 with app-connection tools, retrying without:', e?.message);
+      body.tools = [...functionSchemas(), ...llm.webSearchTools()];
+      stream = await ai.responses.create(body, { signal });
     } else throw e;
   }
 
