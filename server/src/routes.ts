@@ -1,6 +1,5 @@
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
-import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { db, now } from './db.js';
 import { env } from './env.js';
 import { newId } from './lib/ids.js';
@@ -8,13 +7,11 @@ import { hub } from './lib/hub.js';
 import { createSession, destroySession, requireUser, userFromCookieHeader, type AuthVars } from './lib/auth.js';
 import { allLive, appendRow, clearConversation, emitBot, getBot, getBotRow, getRow, listBots, listRoutines, listRows, listTasks, toRoutine, updateRow } from './store.js';
 import { enqueue, interrupt, resolveApproval } from './agent/loop.js';
-import { computerState, ensureComputer, refreshComputer, suspendComputer } from './computer.js';
-import { orgo } from './orgo.js';
-import { catalog, connectedToolkits, deleteConnection, disconnect, googleProfile, startConnect, startGoogleLogin, toolkitInfo } from './composio.js';
 import { runRoutine, scheduleRoutine, unscheduleRoutine } from './routines.js';
-import { deleteEventTrigger } from './triggers.js';
 import { dispatchRoomMessage } from './agent/rooms.js';
-import { voiceApi } from './voice.js';
+import { connectedIntegrations, getIntegration, listIntegrations } from './integrations/index.js';
+import { deleteLibrary } from './library.js';
+import { hashPassword, passwordProblem, verifyPassword } from './lib/passwords.js';
 import type { AvatarColor, AvatarShape, Toolkit } from './types.js';
 
 export const api = new Hono<AuthVars>();
@@ -50,12 +47,12 @@ function mayCreateAccount(email: string) {
   return env.allowedEmails.some((a) => (a.startsWith('@') ? e.endsWith(a) : e === a));
 }
 
-function findOrCreateUser(email: string, name?: string, preferId?: string) {
+function findOrCreateUser(email: string, name?: string, passwordHash = '') {
   const existing = db.prepare('SELECT * FROM users WHERE lower(email)=lower(?)').get(email) as any;
   if (existing) return { id: existing.id as string, isNew: false };
   if (!mayCreateAccount(email)) return null;
-  const id = preferId ?? newId('usr');
-  db.prepare('INSERT INTO users(id,email,name,created_at) VALUES (?,?,?,?)').run(id, email, name ?? email.split('@')[0], now());
+  const id = newId('usr');
+  db.prepare('INSERT INTO users(id,email,name,created_at,password_hash) VALUES (?,?,?,?,?)').run(id, email.trim(), name?.trim() || email.split('@')[0], now(), passwordHash);
   createBot(id, { name: 'Quinn', label: 'Chief of Staff', description: 'Your first stop for anything. Sends a short update at the times you pick and hands work to your other Bots.', avatarShape: 'blob', avatarColor: 'black', isPrimary: true });
   return { id, isNew: true };
 }
@@ -67,52 +64,39 @@ api.get('/auth/me', (c) => {
   return c.json({ user, devLogin: env.devLogin });
 });
 
-// Sign-in attempts are bound to the browser that started them (a short-lived cookie), so a callback URL
-// can't be replayed in someone else's browser, and they expire after LOGIN_TTL_MS.
-const LOGIN_COOKIE = 'login_attempt';
-const LOGIN_TTL_MS = 15 * 60_000;
+// Email and password sign-in. A small in-memory limit slows down password guessing.
+const attempts = new Map<string, { n: number; until: number }>();
+const tooMany = (key: string) => (attempts.get(key)?.until ?? 0) > Date.now() && (attempts.get(key)?.n ?? 0) >= 5;
+function noteFailure(key: string) {
+  const a = attempts.get(key);
+  const fresh = !a || a.until < Date.now();
+  attempts.set(key, { n: fresh ? 1 : a.n + 1, until: fresh ? Date.now() + 15 * 60_000 : a.until });
+}
+const isEmail = (e: unknown): e is string => typeof e === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e.trim()) && e.length <= 254;
 
-api.get('/auth/google/start', async (c) => {
-  db.prepare('DELETE FROM login_attempts WHERE created_at < ?').run(now() - LOGIN_TTL_MS);
-  const attemptId = newId('login');
-  const provisional = newId('usr');
-  const cb = `${env.serverUrl}/api/auth/google/callback?attempt=${attemptId}`;
-  const { redirectUrl, connectedAccountId } = await startGoogleLogin(provisional, cb);
-  if (!connectedAccountId) return c.redirect(`${env.appUrl}/?login=failed`);
-  db.prepare('INSERT INTO login_attempts(id,provisional_user_id,connected_account_id,created_at) VALUES (?,?,?,?)').run(attemptId, provisional, connectedAccountId, now());
-  setCookie(c, LOGIN_COOKIE, attemptId, { httpOnly: true, secure: env.secureCookies, sameSite: 'Lax', path: '/api/auth/google', maxAge: LOGIN_TTL_MS / 1000 });
-  return c.redirect(redirectUrl);
+api.post('/auth/signup', async (c) => {
+  const { email, password, name } = await c.req.json<{ email: string; password: string; name?: string }>().catch(() => ({} as any));
+  if (!isEmail(email)) return c.json({ error: 'Enter a valid email address.' }, 400);
+  const weak = passwordProblem(password);
+  if (weak) return c.json({ error: weak }, 400);
+  if (db.prepare('SELECT 1 FROM users WHERE lower(email)=lower(?)').get(email)) return c.json({ error: 'There is already an account for that email. Sign in instead.' }, 409);
+  const found = findOrCreateUser(email, name, await hashPassword(password));
+  if (!found) return c.json({ error: 'This email is not allowed to sign up (ALLOWED_EMAILS).' }, 403);
+  createSession(c, found.id);
+  return c.json({ ok: true });
 });
 
-api.get('/auth/google/callback', async (c) => {
-  const attemptId = c.req.query('attempt') ?? '';
-  const boundTo = getCookie(c, LOGIN_COOKIE);
-  deleteCookie(c, LOGIN_COOKIE, { path: '/api/auth/google' });
-  const attempt = boundTo === attemptId ? (db.prepare('SELECT * FROM login_attempts WHERE id=?').get(attemptId) as any) : null;
-  // Only trust the connected account recorded when this attempt started, never one from the query string.
-  const caId: string | undefined = attempt?.connected_account_id ?? undefined;
-  const fresh = attempt && now() - attempt.created_at < LOGIN_TTL_MS;
-  if (!attempt || !fresh || c.req.query('status') === 'failed' || !caId) return c.redirect(`${env.appUrl}/?login=failed`);
-  const returned = c.req.query('connected_account_id');
-  if (returned && returned !== caId) return c.redirect(`${env.appUrl}/?login=failed`);
-  db.prepare('DELETE FROM login_attempts WHERE id=?').run(attempt.id);
-  try {
-    const profile = await googleProfile(caId);
-    const found = findOrCreateUser(profile.email, profile.name, attempt.provisional_user_id);
-    if (!found) {
-      console.warn('[auth] sign-up refused (not in ALLOWED_EMAILS)');
-      await deleteConnection(caId);
-      return c.redirect(`${env.appUrl}/?login=failed`);
-    }
-    const { id, isNew } = found;
-    // Existing user: the Gmail connection made for sign-in belongs to a throwaway id; remove it.
-    if (!isNew && id !== attempt.provisional_user_id) await deleteConnection(caId);
-    createSession(c, id);
-    return c.redirect(`${env.appUrl}/`);
-  } catch (e: any) {
-    console.error('[auth] google callback', e);
-    return c.redirect(`${env.appUrl}/?login=failed`);
-  }
+api.post('/auth/login', async (c) => {
+  const { email, password } = await c.req.json<{ email: string; password: string }>().catch(() => ({} as any));
+  if (!isEmail(email) || typeof password !== 'string') return c.json({ error: 'Enter your email and password.' }, 400);
+  const key = email.trim().toLowerCase();
+  if (tooMany(key)) return c.json({ error: 'Too many attempts. Try again in a few minutes.' }, 429);
+  const u = db.prepare('SELECT id, password_hash FROM users WHERE lower(email)=lower(?)').get(email) as any;
+  const ok = u?.password_hash ? await verifyPassword(password, u.password_hash) : false;
+  if (!ok) { noteFailure(key); return c.json({ error: 'That email and password do not match.' }, 401); }
+  attempts.delete(key);
+  createSession(c, u.id);
+  return c.json({ ok: true });
 });
 
 api.post('/auth/dev', async (c) => {
@@ -173,7 +157,7 @@ api.patch('/bots/:id', async (c) => {
   const b = ownBot(c.get('user').id, c.req.param('id'));
   if (!b) return c.json({ error: 'not found' }, 404);
   const p = await c.req.json();
-  const cols: Record<string, string> = { name: 'name', label: 'label', description: 'description', instructions: 'instructions', avatarShape: 'avatar_shape', avatarColor: 'avatar_color', mode: 'mode', effort: 'effort', pinned: 'pinned', voice: 'voice', voiceSpeed: 'voice_speed', voiceLanguage: 'voice_language' };
+  const cols: Record<string, string> = { name: 'name', label: 'label', description: 'description', instructions: 'instructions', avatarShape: 'avatar_shape', avatarColor: 'avatar_color', mode: 'mode', effort: 'effort', pinned: 'pinned' };
   for (const [k, col] of Object.entries(cols)) {
     if (p[k] !== undefined) db.prepare(`UPDATE bots SET ${col}=?, updated_at=? WHERE id=?`).run(typeof p[k] === 'boolean' ? (p[k] ? 1 : 0) : p[k], now(), b.id);
   }
@@ -185,8 +169,8 @@ api.delete('/bots/:id', (c) => {
   const b = ownBot(c.get('user').id, c.req.param('id'));
   if (!b) return c.json({ error: 'not found' }, 404);
   for (const r of listRoutines(b.id)) unscheduleRoutine(r.id);
-  db.prepare('DELETE FROM screens WHERE bot_id=?').run(b.id);
   db.prepare('DELETE FROM bots WHERE id=?').run(b.id);
+  deleteLibrary(b.id);
   hub.emit(c.get('user').id, { type: 'roster' });
   return c.json({ ok: true });
 });
@@ -304,7 +288,6 @@ api.delete('/routines/:id', async (c) => {
   const r = db.prepare('SELECT r.* FROM routines r JOIN bots b ON b.id=r.bot_id WHERE r.id=? AND b.user_id=?').get(c.req.param('id'), c.get('user').id) as any;
   if (!r) return c.json({ error: 'not found' }, 404);
   unscheduleRoutine(r.id);
-  await deleteEventTrigger(r.id);
   db.prepare('DELETE FROM routines WHERE id=?').run(r.id);
   hub.emit(c.get('user').id, { type: 'routines', botId: r.bot_id });
   return c.json({ ok: true });
@@ -332,87 +315,70 @@ api.delete('/memories/:id', (c) => {
   return c.json({ ok: true });
 });
 
-// ---------- computer ----------
+// ---------- apps (our own integrations, see integrations/) ----------
 
-api.get('/computer', async (c) => c.json({ computer: await refreshComputer(c.get('user').id) }));
-
-api.post('/computer/ensure', (c) => {
-  const userId = c.get('user').id;
-  ensureComputer(userId).catch((e) => console.warn('[computer] ensure failed', e.message));
-  return c.json({ computer: computerState(userId) });
-});
-
-api.post('/computer/suspend', async (c) => {
-  await suspendComputer(c.get('user').id);
-  return c.json({ computer: computerState(c.get('user').id) });
-});
-
-api.get('/bots/:id/screenshot', async (c) => {
-  const user = c.get('user');
-  const b = ownBot(user.id, c.req.param('id'));
-  if (!b) return c.json({ error: 'not found' }, 404);
-  const comp = db.prepare("SELECT orgo_id FROM computers WHERE user_id=? AND status='running'").get(user.id) as any;
-  const scr = db.prepare('SELECT screen_id FROM screens WHERE bot_id=?').get(b.id) as any;
-  if (!comp?.orgo_id || !scr) return c.body(null, 204);
-  try {
-    const s = await orgo.screenshot(comp.orgo_id, scr.screen_id);
-    const b64 = s.image.replace(/^data:[^,]+,/, '');
-    return c.body(Buffer.from(b64, 'base64'), 200, { 'Content-Type': s.mime_type ?? 'image/jpeg', 'Cache-Control': 'no-store' });
-  } catch {
-    return c.body(null, 204);
-  }
-});
-
-// ---------- apps (Composio marketplace) ----------
+function appInfo(id: string, connected: Set<string>): Toolkit | null {
+  const i = getIntegration(id);
+  if (!i) return null;
+  return { slug: i.id, name: i.name, logo: i.logo, description: i.description, categories: i.categories ?? [], managedAuth: true, noAuth: !i.connect, connected: connected.has(i.id) };
+}
 
 api.get('/apps', async (c) => {
   const user = c.get('user');
   const search = (c.req.query('search') ?? '').toLowerCase();
   const category = c.req.query('category') ?? '';
-  const [all, connected] = await Promise.all([catalog(), connectedToolkits(user.id).catch(() => new Set<string>())]);
-  let items: Toolkit[] = all.map((t) => ({ ...t, connected: connected.has(t.slug) }));
+  const connected = await connectedIntegrations(user.id);
+  const all = listIntegrations().map((i) => appInfo(i.id, connected)!);
+  let items = all;
   if (search) items = items.filter((t) => t.name.toLowerCase().includes(search) || t.slug.includes(search) || t.description?.toLowerCase().includes(search));
   if (category) items = items.filter((t) => t.categories.some((x) => x.toLowerCase() === category.toLowerCase()));
   const categories = [...new Set(all.flatMap((t) => t.categories))].sort();
-  const connectedApps = all.filter((t) => connected.has(t.slug)).map((t) => ({ ...t, connected: true }));
-  return c.json({ apps: items.slice(0, Number(c.req.query('limit') ?? 120)), connected: [...connected], connectedApps, categories, total: items.length });
+  return c.json({ apps: items, connected: [...connected], connectedApps: all.filter((t) => t.connected), categories, total: items.length });
 });
 
 api.post('/apps/:slug/connect', async (c) => {
   const user = c.get('user');
-  const slug = c.req.param('slug');
+  const i = getIntegration(c.req.param('slug'));
+  if (!i) return c.json({ error: 'Unknown app.' }, 404);
+  if (!i.connect) return c.json({ error: `${i.name} needs no connection.` }, 400);
   const { botId, seq } = await c.req.json<{ botId?: string; seq?: number }>().catch(() => ({} as any));
   const cb = new URL(`${env.serverUrl}/api/apps/callback`);
-  cb.searchParams.set('slug', slug);
+  cb.searchParams.set('slug', i.id);
   if (botId) cb.searchParams.set('bot', botId);
   if (seq) cb.searchParams.set('seq', String(seq));
-  const r = await startConnect(user.id, slug, cb.toString());
+  const r = await i.connect(user.id, { callbackUrl: cb.toString() });
+  if (!r.redirectUrl) hub.emit(user.id, { type: 'connections' });
   return c.json(r);
 });
 
 api.get('/apps/callback', async (c) => {
   const userId = userFromCookieHeader(c.req.header('cookie'))?.id ?? '';
   const slug = c.req.query('slug') ?? '';
-  // This route is unauthenticated and reflects `slug` into the page, so accept only toolkit-slug shapes.
+  // This route is reached from an outside sign-in page and reflects `slug`, so accept only id shapes.
   if (!/^[a-z0-9_-]{1,64}$/i.test(slug)) return c.text('Invalid app.', 400);
+  const i = getIntegration(slug);
   const botId = c.req.query('bot');
   const seq = Number(c.req.query('seq') ?? 0);
-  const ok = c.req.query('status') !== 'failed';
+  let ok = c.req.query('status') !== 'failed' && !c.req.query('error');
   const userExists = db.prepare('SELECT 1 FROM users WHERE id=?').get(userId);
-  if (userExists && ok) {
-    const connected = await connectedToolkits(userId).catch(() => new Set<string>());
-    if (connected.has(slug)) {
+  if (i && userExists && ok) {
+    try {
+      if (i.completeConnect) await i.completeConnect(userId, c.req.query() as Record<string, string>);
+    } catch (e) {
+      console.warn(`[apps] ${slug} connect failed`, (e as Error).message);
+      ok = false;
+    }
+    if (ok && (await i.isConnected(userId).catch(() => false))) {
       hub.emit(userId, { type: 'connections' });
       // Resume the Bot only for the pending connect card that started this flow, so a replayed or
       // forged callback URL can't start extra (paid) turns.
       const row = botId && seq && ownBot(userId, botId) ? getRow(botId, seq) : null;
       if (botId && row?.body.type === 'card' && row.body.card === 'connect' && row.body.status === 'pending' && row.body.toolkit === slug) {
-        const info = await toolkitInfo(slug);
         updateRow(botId, row.seq, { ...row.body, status: 'connected' });
-        enqueue(botId, { type: 'system', text: `The user connected ${info?.name ?? slug}. Continue with what you were doing.` });
+        enqueue(botId, { type: 'system', text: `The user connected ${i.name}. Continue with what you were doing.` });
       }
-    }
-  }
+    } else ok = false;
+  } else ok = false;
   // Data embedded in an inline <script> must not be able to close the tag, so escape `<` (and U+2028/2029).
   const payload = jsonForScript({ type: 'teammates-connected', slug, ok });
   const target = jsonForScript(new URL(env.appUrl).origin);
@@ -422,7 +388,9 @@ api.get('/apps/callback', async (c) => {
 });
 
 api.delete('/apps/:slug', async (c) => {
-  await disconnect(c.get('user').id, c.req.param('slug'));
+  const i = getIntegration(c.req.param('slug'));
+  if (!i) return c.json({ error: 'Unknown app.' }, 404);
+  await i.disconnect?.(c.get('user').id);
   hub.emit(c.get('user').id, { type: 'connections' });
   return c.json({ ok: true });
 });
@@ -433,4 +401,3 @@ api.delete('/policies/:tool', (c) => {
   return c.json({ ok: true });
 });
 
-api.route('/voice', voiceApi);

@@ -1,6 +1,6 @@
 import { db } from '../db.js';
 import { getBotRow, listRoutines } from '../store.js';
-import { connectedToolkits } from '../composio.js';
+import { connectedIntegrations, getIntegration } from '../integrations/index.js';
 import { memoriesForPrompt } from './memory.js';
 
 export async function systemPrompt(userId: string, botId: string): Promise<string> {
@@ -15,22 +15,22 @@ export async function systemPrompt(userId: string, botId: string): Promise<strin
   const skills = (db.prepare('SELECT name, body FROM skills WHERE bot_id=?').all(botId) as any[]).map((s) => `### ${s.name}\n${s.body}`).join('\n\n');
   const routines = listRoutines(botId).map((r) => `- ${r.name} (${r.id}): ${r.enabled ? r.description : 'paused'}; ${r.prompt.slice(0, 120)}`).join('\n');
   let apps = '';
-  try { apps = [...(await connectedToolkits(userId))].join(', '); } catch { apps = '(unavailable)'; }
+  try { apps = [...(await connectedIntegrations(userId))].map((id) => getIntegration(id)?.name ?? id).join(', '); } catch { apps = '(unavailable)'; }
 
   return `You are ${bot.name}, a Bot on ${user?.name ?? 'the user'}'s team: an always-on AI teammate that does real work, not just chat.
 ${bot.label ? `Your job: ${bot.label}.` : ''}${bot.description ? `\nAbout you: ${bot.description}` : ''}${bot.is_primary ? "\nYou are the user's primary Bot: their first stop for anything. You send scheduled check-ins and hand work to the other Bots." : ''}
 ${bot.mode === 'teammate' ? 'You are a team Bot shared with teammates.' : 'You are a personal assistant; what you learn stays private to this user.'}
 
 ## How you work
-- You have your own computer: a Linux desktop screen that only you use, with Chrome and a root shell. Use computer_* tools and open_browser for websites, shell for commands and files. Save finished deliverables (reports, notes, data) with save_file so they appear in the user's Library. Always take a screenshot before clicking, and check the screenshot after each action.
-- Prefer connected apps (Composio tools) over the browser when an app is connected: they are faster and more reliable. Use COMPOSIO_SEARCH_TOOLS to discover the right tool, then COMPOSIO_MULTI_EXECUTE_TOOL to run it. If an app isn't connected, call request_app_connection.
-- Some actions need the user's approval; the system asks them for you. If a request is denied, don't retry it; find another way or tell the user.
+- You work through tools. Use web search for current facts. Save finished deliverables (quotes, reports, notes, data) with save_file so they appear in the user's Library.
+- When the user has connected an app (listed under Context), you get tools for it, named after the app (for example gmail_...). Use them to read and act in that app. If a job needs an app that isn't connected, say which one and ask the user to connect it from the Apps screen.
+- Anything that sends, books, changes or deletes something in a connected app needs the user's approval; the system asks them for you. If a request is denied, don't retry it; find another way or tell the user.
 - Use ask_user for real decisions only. Use create_task to track multi-part requests. Use create_routine when asked to do something on a schedule.
 - Use remember for durable facts about the user and their preferences.
 - Use send_to_bot to delegate to another Bot on the team when their job fits better.
 
 ## Style
-- Write like a sharp colleague texting: short, warm, direct. No headings for simple replies. Use markdown lists or tables only when they genuinely help.
+- Write in UK English, like a sharp colleague texting: short, warm, direct. No headings for simple replies. Use markdown lists or tables only when they genuinely help.
 - Never claim something is done unless a tool result shows it is done. Never invent facts.
 - Don't narrate tool use step by step; report outcomes.
 

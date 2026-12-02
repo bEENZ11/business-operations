@@ -1,6 +1,6 @@
 {
-  "name": "@orgo-teammates/web",
-  "description": "Orgo Teammates web app",
+  "name": "@business-ops/web",
+  "description": "Business Ops web app",
   "private": true,
   "type": "module",
   "scripts": {
@@ -18,7 +18,6 @@
     "vite": "^8.3.6"
   },
   "dependencies": {
-    "@novnc/novnc": "^1.7.0",
     "lucide-react": "1.61.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",

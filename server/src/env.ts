@@ -29,48 +29,38 @@ export const env = {
   port: Number(process.env.PORT ?? 8787),
   host,
   appUrl: process.env.APP_URL ?? 'http://localhost:5173',
-  /** Public URL of this server, used for OAuth callbacks. */
+  /** Public URL of this server, used for app-connection (OAuth) callbacks. */
   serverUrl,
   /**
-   * AI models. Set OPENROUTER_API_KEY to run the bots on OpenRouter (Qwen for everyday work, Claude for
-   * harder jobs; see llm.ts). Leave it unset to use xAI's Grok models with XAI_API_KEY, as upstream does.
+   * AI models, through OpenRouter (one account, many models; see llm.ts). LLM_MODEL does everyday work,
+   * LLM_MODEL_HEAVY the harder jobs. LLM_BASE_URL can later point at a self-hosted OpenAI-compatible server.
    */
-  openrouterKey: process.env.OPENROUTER_API_KEY ?? '',
+  openrouterKey: req('OPENROUTER_API_KEY'),
   llmBaseUrl: process.env.LLM_BASE_URL ?? 'https://openrouter.ai/api/v1',
   llmModel: process.env.LLM_MODEL ?? 'qwen/qwen3.8-flash',
   llmModelHeavy: process.env.LLM_MODEL_HEAVY ?? 'anthropic/claude-sonnet-5.5',
   /** Name sent to OpenRouter so usage shows up against this app in its dashboard. */
-  appName: process.env.APP_NAME ?? 'Business Operations',
-  /** Only needed for xAI models, or for voice calls, previews and dictation. */
-  xaiKey: process.env.XAI_API_KEY ?? '',
-  xaiModel: process.env.XAI_MODEL ?? 'grok-4.7',
-  composioKey: req('COMPOSIO_API_KEY'),
-  orgoKey: req('ORGO_API_KEY'),
-  /** Orgo workspace that holds every user's box. */
-  orgoWorkspaceId: process.env.ORGO_WORKSPACE_ID ?? '',
-  /** Orgo box size for new users. */
-  orgoRamGb: Number(process.env.ORGO_RAM_GB ?? 8),
-  orgoCpu: Number(process.env.ORGO_CPU ?? 2),
-  orgoResolution: process.env.ORGO_RESOLUTION ?? '1280x800x24',
+  appName: process.env.APP_NAME ?? 'Business Ops',
   sessionSecret: req('SESSION_SECRET'),
   /**
-   * Passwordless email sign-in for local testing. It lets anyone sign in as any email, so it only
+   * Passwordless email sign-in for local testing (normal accounts use email and password). It lets anyone sign in as any email, so it only
    * turns on when the server listens on loopback and SERVER_URL is a localhost URL.
    */
   devLogin: process.env.DEV_LOGIN === '1' && LOOPBACK_HOSTS.has(host) && isLoopbackUrl(serverUrl),
   devLoginRequested: process.env.DEV_LOGIN === '1',
-  /** Origins allowed to send state-changing requests and open the screen relay (the web app and this server). */
+  /** Origins allowed to send state-changing requests (the web app and this server). */
   trustedOrigins: [...new Set([process.env.APP_URL ?? 'http://localhost:5173', serverUrl].map((u) => { try { return new URL(u).origin; } catch { return ''; } }).filter(Boolean))],
   /**
    * Who may create an account: comma-separated emails and/or @domains. Unset means anyone, but only
    * while SERVER_URL is a localhost URL; a public server with no list accepts no new sign-ups, because
-   * every account spends the owner's xAI, Orgo and Composio credits.
+   * every account spends the owner's OpenRouter credit.
    */
   allowedEmails: (process.env.ALLOWED_EMAILS ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
   openSignup: isLoopbackUrl(serverUrl),
   /** Mark cookies Secure when the server is reached over HTTPS. */
   secureCookies: serverUrl.startsWith('https://'),
   dbPath: process.env.DB_PATH ?? defaultDbPath(),
+  /** Where each bot's Library files are stored. */
+  filesDir: process.env.FILES_DIR ?? new URL('../../data/files', import.meta.url).pathname,
 };
 
-if (!env.openrouterKey && !env.xaiKey) throw new Error('Missing env OPENROUTER_API_KEY (or XAI_API_KEY to use xAI models instead)');

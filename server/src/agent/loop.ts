@@ -4,11 +4,11 @@ import { newId, sha256 } from '../lib/ids.js';
 import { hub } from '../lib/hub.js';
 import { appendHistory, appendRow, emitBot, getBotRow, getRow, loadHistory, setLive, updateRow } from '../store.js';
 import type { MessageBody, ToolCallBody } from '../types.js';
-import { composioTools, toolkitInfo } from '../composio.js';
+import { getIntegration, integrationSchemas } from '../integrations/index.js';
 import { systemPrompt } from './prompt.js';
 import { repairHistory } from './history.js';
 import { maybeCompact, noteUsage } from './memory.js';
-import { activityFor, functionSchemas, humanizeSlug, policyFor, runComposioTool, toolMap, type ToolCtx, type ToolResult } from './tools.js';
+import { activityFor, functionSchemas, policyFor, runIntegrationTool, toolMap, type ToolCtx, type ToolResult } from './tools.js';
 
 const ai = llm.client(360_000);
 
@@ -128,7 +128,7 @@ async function runTurn(botId: string, trigger: Trigger) {
 
     const tools = [
       ...functionSchemas(),
-      ...(await composioTools(userId)),
+      ...(await integrationSchemas(userId)),
       ...llm.webSearchTools(),
     ];
 
@@ -184,7 +184,7 @@ async function processCalls(ctx: ToolCtx, st: PendingState): Promise<boolean> {
     } else if (decision === 'ask') {
       const pol = policyFor(userId, c.name, args);
       const approvalId = newId('apr');
-      const tk = pol.toolkit ? await toolkitInfo(pol.toolkit) : undefined;
+      const tk = pol.toolkit ? getIntegration(pol.toolkit) : undefined;
       const card = appendRow(botId, 'card', {
         type: 'card', card: 'approval', approvalId, title: `Allow ${getBotRow(botId).name} to ${pol.title.split(': ')[1] ?? pol.title}?`,
         detail: describeArgs(args), tool: pol.key, toolkit: pol.toolkit, toolkitName: tk?.name, logo: tk?.logo, args, status: 'pending',
@@ -193,7 +193,7 @@ async function processCalls(ctx: ToolCtx, st: PendingState): Promise<boolean> {
       updateRow(botId, c.rowSeq, { ...body, status: 'awaiting-approval' });
       st.approvalId = approvalId;
       db.prepare('INSERT OR REPLACE INTO pending_turns(bot_id,state) VALUES (?,?)').run(botId, JSON.stringify(st));
-      setLive(botId, { isRunning: false, activity: { kind: 'waiting_for_you', since: now() }, awaiting: { reason: humanizeSlug(pol.key), since: now() } });
+      setLive(botId, { isRunning: false, activity: { kind: 'waiting_for_you', since: now() }, awaiting: { reason: pol.title, since: now() } });
       hub.emit(userId, { type: 'tasks', botId });
       return true;
     }
@@ -205,11 +205,11 @@ async function processCalls(ctx: ToolCtx, st: PendingState): Promise<boolean> {
     } else {
       const act = activityFor(c.name);
       const pol = policyFor(userId, c.name, args);
-      const detail = c.name === 'send_to_bot' ? String(args.bot_name ?? '') : !toolMap.has(c.name) && pol.toolkit ? (await toolkitInfo(pol.toolkit))?.name ?? pol.toolkit : undefined;
+      const detail = c.name === 'send_to_bot' ? String(args.bot_name ?? '') : !toolMap.has(c.name) && pol.toolkit ? getIntegration(pol.toolkit)?.name ?? pol.toolkit : undefined;
       setLive(botId, { isRunning: true, activity: { kind: c.name === 'send_to_bot' ? 'messaging_named' : act.kind, detail, since: now() }, awaiting: null });
       try {
         const impl = toolMap.get(c.name);
-        res = impl ? await impl.impl(args, { ...ctx, depth: st.depth }) : await runComposioTool(ctx, c.name, args);
+        res = impl ? await impl.impl(args, { ...ctx, depth: st.depth }) : await runIntegrationTool(ctx, c.name, args);
         updateRow(botId, c.rowSeq, { ...body, status: 'done', summary: res.summary });
       } catch (e: any) {
         res = { output: `Tool error: ${e?.message ?? e}` };
@@ -264,7 +264,6 @@ async function callModel(ctx: ToolCtx, tools: any[], signal: AbortSignal): Promi
     tools,
     reasoning: { effort: bot.effort ?? 'medium' },
     store: false,
-    ...(llm.isXai ? { include: ['reasoning.encrypted_content'] } : {}),
     prompt_cache_key: `teammates:${botId}:${bot.generation}`,
     safety_identifier: sha256(userId).slice(0, 32),
     stream: true,
@@ -274,9 +273,9 @@ async function callModel(ctx: ToolCtx, tools: any[], signal: AbortSignal): Promi
   try {
     stream = await ai.responses.create(body, { signal });
   } catch (e: any) {
-    // If a Composio tool schema is rejected, retry with only our own tools.
+    // If an app-connection tool schema is rejected, retry with only our own tools.
     if (e?.status === 400 && tools.length > functionSchemas().length + llm.webSearchTools().length) {
-      console.warn('[agent] 400 with composio tools, retrying without:', e?.message);
+      console.warn('[agent] 400 with app-connection tools, retrying without:', e?.message);
       body.tools = [...functionSchemas(), ...llm.webSearchTools()];
       stream = await ai.responses.create(body, { signal });
     } else throw e;

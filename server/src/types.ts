@@ -24,10 +24,6 @@ export interface Bot {
   kind?: 'agent' | 'room';
   pinned: boolean;
   effort: 'low' | 'medium' | 'high' | 'xhigh';
-  /** Voice chat settings: xAI voice id, speed multiplier (0.7–1.5), BCP-47 language or 'auto'. */
-  voice: string;
-  voiceSpeed: number;
-  voiceLanguage: string;
   generation: number;
   unread: number;
   lastPreview: string | null;
@@ -168,13 +164,6 @@ export interface Skill { id: string; botId: string; name: string; description: s
 
 export interface LibraryFile { name: string; size: number; modifiedAt: number; isDir: boolean }
 
-export interface ComputerState {
-  status: 'absent' | 'creating' | 'starting' | 'running' | 'suspending' | 'suspended' | 'resuming' | 'error' | 'stopped';
-  orgoId: string | null;
-  error: string | null;
-  screens: { botId: string; screenId: string }[];
-}
-
 export interface Toolkit {
   slug: string; name: string; logo?: string; description?: string; categories: string[];
   managedAuth: boolean; noAuth: boolean; connected: boolean;
@@ -188,7 +177,6 @@ export type ServerEvent =
   | { type: 'live'; state: LiveState }
   | { type: 'roster' }
   | { type: 'bot'; bot: Bot }
-  | { type: 'computer'; state: ComputerState }
   | { type: 'routines'; botId: string }
   | { type: 'tasks'; botId: string }
   | { type: 'memories'; botId: string }

@@ -1,92 +1,52 @@
 # Architecture
 
-Orgo Teammates is a web app (`web/`) plus a Node server (`server/`) that runs every Bot's agent loop. The model is Grok 4.7 through the xAI Responses API. Each user's Bots act on one Orgo cloud computer and use apps connected through Composio.
+Business Ops is a web app (`web/`) plus a Node server (`server/`) that runs every Bot's agent loop. Models come from OpenRouter through the OpenAI Responses API. App connections are our own code in `server/src/integrations/`.
 
 ## Components
 
 | Piece | Where | What it does |
 |---|---|---|
-| API + realtime | `server/src/routes*.ts`, `lib/hub.ts` | JSON over HTTP, plus one Server-Sent Events stream per user (`GET /api/events`) carrying row updates, live state, roster changes and computer state |
-| Agent loop | `server/src/agent/loop.ts` | Per-Bot serial queue. Each turn builds the system prompt and history, streams `grok-4.7` with function tools plus server-side `web_search`/`x_search`, runs tool calls, and repeats until the model answers |
-| Tools | `server/src/agent/tools.ts` | Computer use (`computer_*`, `open_browser`, `shell`, `save_file`), memory (`remember`/`recall`), routines (cron and app events), tasks, `send_to_bot`, subagents, group chats, `ask_user`, `request_app_connection`, `stay_silent`, plus Composio's meta tools for 1,000+ apps |
-| Memory | `server/src/agent/memory.ts`, `agent/prompt.ts` | Compacts long histories with xAI `POST /v1/responses/compact` (falls back to a summary). Consolidates durable facts after a chat goes idle. Keeps a bounded memory section in the prompt |
-| Computers | `server/src/computer.ts`, `orgo.ts`, `idle.ts` | One Orgo Linux VM per user, with one Orgo *screen* (a separate X display with its own desktop) per Bot, up to 4, leased least-recently-used among idle Bots. Auto-suspends after 20 idle minutes and wakes on the next computer action |
-| Viewer | `server/src/vnc.ts` | WebSocket relay between the browser (noVNC) and Orgo's websockify. The server completes VNC auth upstream, so the VM password, which is root-equivalent, never reaches the browser. It then offers the browser an unauthenticated RFB session. In *watch* mode, keyboard, pointer and clipboard messages are dropped on the server |
-| Apps | `server/src/composio.ts`, `triggers.ts` | Catalog (`/api/v3.1/toolkits`), per-user sessions, connect links, tool execution, and triggers (realtime subscription) for event routines. Sign-in uses a Composio-managed Gmail connection and reads the profile email |
-| Scheduling | `server/src/routines.ts`, `proactive.ts` | Cron routines (croner), event routines, and proactive check-ins for the primary Bot |
-| Voice | `server/src/voice.ts`, `web/src/voice/*` | Mints short-lived xAI realtime client secrets. The browser connects to `wss://api.x.ai/v1/realtime` directly. A small voice agent relays real work to the Bot's text loop (`hand_off_task`) and speaks the result. Also proxies TTS (preview) and STT (dictation) |
-| UI | `web/src` | React + zustand. Sidebar, chat, details panel (activity, tasks, library), modals, settings, viewer, voice call bar |
+| API and realtime | `server/src/routes*.ts`, `lib/hub.ts` | JSON over HTTP, plus one Server-Sent Events stream per user (`GET /api/events`) carrying row updates, live state, roster and connection changes |
+| Sign-in | `server/src/routes.ts`, `lib/auth.ts`, `lib/passwords.ts` | Email and password (scrypt), 30-day session cookie, simple rate limit on failed logins. `DEV_LOGIN=1` adds passwordless sign-in on localhost only |
+| Models | `server/src/llm.ts` | The only place that knows about the AI provider. `LLM_MODEL` for everyday work, `LLM_MODEL_HEAVY` when a Bot is on high effort or an image is in recent context. `LLM_BASE_URL` can point at any OpenAI-compatible server |
+| Agent loop | `server/src/agent/loop.ts` | Per-Bot serial queue. Each turn builds the system prompt and history, streams the model with our function tools plus web search, runs tool calls (pausing for approval when needed) and repeats until the model answers |
+| Built-in tools | `server/src/agent/tools.ts` | Memory (`remember`, `recall`), routines, tasks, `save_file` (Library), `send_to_bot`, subagents, group chats, `ask_user`, `set_checkins`, `stay_silent` |
+| App connections | `server/src/integrations/` | Each integration declares its tools, whether a user has connected it, and how to connect (usually OAuth). Only connected apps' tools are offered to the model. None are built yet |
+| Memory | `server/src/agent/memory.ts`, `agent/prompt.ts` | Summarises long histories to save space, consolidates durable facts after a chat goes idle, keeps a bounded memory section in the prompt |
+| Library | `server/src/library.ts`, `routes-config.ts` | Files saved by Bots, stored under `data/files/<botId>/`, listed and downloaded through the API |
+| Scheduling | `server/src/routines.ts`, `proactive.ts` | Cron routines (croner) and check-ins from the primary Bot |
+| UI | `web/src` | React and zustand: sidebar, chat, details panel (activity, tasks, Library), modals, settings |
 
 ## Transcript model
 
 A conversation is an append-mostly list of **rows**: `seq` (position), `updatedSeq` (a per-Bot revision counter), `kind` and a JSON `body`.
 
-- **Streaming:** a streaming reply is the same row rewritten with a higher `updatedSeq`, so clients just upsert by `seq`.
-- **Resetting:** a per-Bot `generation` counter resets the conversation ("new conversation").
-- **Model history:** the Responses API input items live separately in `llm_items` (`store:false`), and encrypted reasoning is passed back unchanged.
-  - Only the last 3 screenshots stay inline.
-  - Orphaned tool calls from an interrupted turn are repaired before the next call.
+- **Streaming:** a streaming reply is the same row rewritten with a higher `updatedSeq`, so clients upsert by `seq`.
+- **Resetting:** a per-Bot `generation` counter starts a new conversation.
+- **Model history:** Responses API input items live separately in `llm_items` (`store: false`). Reasoning items are not sent back, because a Bot may switch between models mid-conversation. Orphaned tool calls from an interrupted turn are repaired before the next call.
 
-Row kinds:
-- `message`: user or assistant, optionally *from* another Bot or a voice call
-- `tool-call`: shown in the UI only as an activity line and a collapsible step list
-- `card`: approval, question, connect, draft
-- `event`: routine created or run, voice call, group changes
-- `notice`
+Row kinds: `message`, `tool-call` (shown as an activity line and step list), `card` (approval, question, connect, draft), `event`, `notice`.
 
 ## Approvals
 
-The loop checks policy before executing each tool call:
-- A Bot's own computer and shell run freely.
-- Composio tools whose slug reads as read-only (`*_GET`, `*_LIST`, `*_SEARCH`, …) and contains no write verb run automatically, as do the discovery meta tools (`COMPOSIO_SEARCH_TOOLS`, `COMPOSIO_GET_TOOL_SCHEMAS`).
-- Other Composio meta tools (for example the remote workbench, which can run any action) and batches whose inner tools can't be read need approval.
-- Anything else posts an **approval card** and pauses the turn, saving the pending calls in `pending_turns`. The turn resumes when the user answers.
-  - **Allow** runs the call once.
-  - **Always allow** stores a per-tool policy.
-  - **Don't allow** sends the model a refusal telling it not to retry.
-- A new user message closes any pending approval as expired.
+Before running each tool call the loop asks `policyFor` in `agent/tools.ts`:
 
-## Bots working together
+- Built-in tools always run.
+- An app-connection tool follows the user's saved choice for that tool (`policies` table). With no saved choice, tools marked `readOnly` run and everything else waits for approval.
+- Unknown tool names are refused.
 
-- **`send_to_bot`:** delivers a message to another Bot's queue. The reply comes back the same way.
-- **Subagents:** hidden child Bots with their own context and screen. They report back with `send_to_bot` and are removed with `stop_subagent`.
-- **Group chats:** a Bot row with `kind='room'` and a member list. A user message goes to the @mentioned members, or to all members (up to 3). Each member answers in the group with `post_to_group`.
+An approval shows as a card in the chat with **Allow once**, **Always allow** and **Deny**. The turn pauses (`pending_turns`) and resumes when the user decides. A new message from the user while an approval is pending denies it. Saved choices can be removed in Settings, Permissions.
+
+## Adding an app connection
+
+1. Create `server/src/integrations/<id>.ts` exporting an `Integration` (see `integrations/types.ts`).
+2. Give every tool a name starting `<id>_`, a JSON Schema, a short activity label and an honest `readOnly` flag.
+3. Store each user's tokens in the database (never in logs), keep them per user, and implement `isConnected`, `connect`, `completeConnect` and `disconnect`.
+4. Add it to the `INTEGRATIONS` list in `integrations/index.ts`.
+5. Add any settings (OAuth client id and secret) to `.env.example`.
+
+The OAuth callback route is already in place (`GET /api/apps/callback?slug=<id>`), and the Apps screen in the web app lists whatever is registered.
 
 ## Data
 
-SQLite (`data/teammates.db`, WAL; installs from before the rename keep using `data/grokbot.db`) holds:
-- users and sessions
-- Bots, rows, model history
-- approvals, policies
-- routines, tasks, memories, skills
-- computers and screen leases
-- Composio session ids, compactions, check-in settings
-
-Secrets live only in `.env` on the server.
-
-## Configuration
-
-Connection settings are in [`.env.example`](../.env.example). Tuning knobs, all optional:
-
-| Variable | Default | What it does |
-|---|---|---|
-| `TEAMMATES_IDLE_SUSPEND_MIN` | `20` | Minutes with no running turn and no open viewer before the user's computer is suspended |
-| `TEAMMATES_IDLE_SWEEP_SEC` | `60` | How often the idle check runs |
-| `TEAMMATES_IDLE_DRY_RUN` | unset | `1` logs suspend decisions without suspending |
-| `TEAMMATES_COMPACT_TOKENS` / `TEAMMATES_COMPACT_CHARS` | `300000` chars | History size that triggers compaction |
-| `TEAMMATES_COMPACT_KEEP_TURNS` | `4` | Recent user turns kept verbatim after compaction |
-| `TEAMMATES_COMPACT_METHOD` | `auto` | `summary` skips xAI's compaction endpoint |
-| `TEAMMATES_CONSOLIDATE_IDLE_MIN` / `TEAMMATES_CONSOLIDATE_SWEEP_SEC` | `10` / `60` | When idle chats are consolidated into memories |
-| `TEAMMATES_PROMPT_MEMORY_CHARS` | `4000` | Memory budget in the system prompt |
-| `TEAMMATES_NO_SCHEDULER` | unset | `1` disables routines, triggers and check-ins (for extra dev servers sharing a database) |
-| `TEAMMATES_API` | `http://localhost:8787` | API target for the Vite dev proxy |
-
-Each variable was called `GROKBOT_*` before the rename; the old names are still read as a fallback.
-
-## External services
-
-| Service | Used for | Notes |
-|---|---|---|
-| xAI | `grok-4.7` (Responses API), realtime voice, TTS, STT | `prompt_cache_key` per Bot and generation, `safety_identifier` from a hashed user id |
-| Orgo | VMs, screens, actions (screenshot, click, type, key, scroll, drag, bash), VNC, files | Rate limit is about 600 control calls/min per computer. An in-VM executor is the planned next step |
-| Composio | Sign-in, connectors, marketplace, triggers | Uses Composio-managed OAuth apps by default. Register your own OAuth clients for production branding |
+One SQLite file (`data/teammates.db` by default) holds users, sessions, Bots, rows, model history, approvals, policies, routines, tasks, memories and skills. Library files sit next to it in `data/files/`. Back up the `data/` folder; never commit it.

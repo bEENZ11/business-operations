@@ -8,7 +8,7 @@ import { Menu } from '../Menu';
 import { ToolkitLogo } from '../ToolkitLogo';
 import { Modal } from './Modal';
 
-/** Design pill → backend (Composio) category. */
+/** Design pill → integration category (see server/src/integrations). */
 const PILLS: { label: string; category: string }[] = [
   { label: 'Password Managers', category: 'security & identity tools' },
   { label: 'Productivity', category: 'productivity' },
@@ -31,6 +31,7 @@ function AppRow({ app, onChanged }: { app: Toolkit; onChanged: () => void }) {
     const popup = openPopup('about:blank');
     try {
       const { redirectUrl } = await api.connect(app.slug);
+      if (!redirectUrl) { popup?.close(); setState('idle'); onChanged(); return; }
       if (popup) popup.location.href = redirectUrl; else window.open(redirectUrl, '_blank');
       setState('waiting');
     } catch (e) {
@@ -145,6 +146,7 @@ export function ConnectAppsModal() {
   if (error) body = <div className="apps-empty">Couldn’t load apps. {error}</div>;
   else if (!data && loading) body = <div className="apps-empty">Loading apps…</div>;
   else if (view.kind === 'connected') body = connectedApps.length ? <Section title="Connected" apps={connectedApps} onChanged={refresh} /> : <div className="apps-empty">No apps connected yet.</div>;
+  else if (data && data.total === 0 && !debounced) body = <div className="apps-empty">No app connections are set up yet. Gmail, Google Calendar and Google Sheets are coming first.</div>;
   else if (searching || view.kind === 'category') {
     body = apps.length ? (
       <Section title={searching ? `Results${activeCategory ? ` in ${pillLabel(activeCategory)}` : ''}` : pillLabel(activeCategory!)} apps={apps} onChanged={refresh} />
