@@ -25,11 +25,10 @@ In Terminal:
 ```bash
 git clone https://github.com/bEENZ11/business-operations.git
 cd business-operations
-git checkout business-ops-base
 npm ci
 ```
 
-`business-ops-base` is our working branch. `main` is behind it for now.
+This puts you on `main`, our working branch.
 
 ## 4. Add your settings
 
@@ -79,8 +78,8 @@ Quinn stays on Sonnet and can pass a single tricky case (a complaint, a dispute,
    npm run typecheck
    npm run test:smoke
    ```
-3. Push your branch and open a pull request into `business-ops-base`. The other person reviews it before it's merged.
-4. Pick up each other's work with `git checkout business-ops-base && git pull`, then `npm ci` if `package-lock.json` changed.
+3. Push your branch and open a pull request into `main`. The other person reviews it before it's merged.
+4. Pick up each other's work with `git checkout main && git pull`, then `npm ci` if `package-lock.json` changed.
 
 The ground rules in `CLAUDE.md` apply to everyone: a human approves anything that goes out, no client data or keys in the code, and no new monthly bills until a client is paying us.
 
