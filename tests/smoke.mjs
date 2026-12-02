@@ -135,7 +135,7 @@ try {
     assert(Array.isArray(r.apps) && r.total === 0, JSON.stringify(r));
   });
 
-  await step('old Orgo, computer and voice endpoints are gone', async () => {
+  await step('old computer and voice endpoints are gone', async () => {
     for (const p of ['/api/computer', '/api/voice/options', '/api/auth/google/start']) {
       const r = await api(p);
       assert(r.status === 404 || r.headers.get('content-type')?.includes('text/html'), `${p} still answers ${r.status}`);

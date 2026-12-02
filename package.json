@@ -1,7 +1,7 @@
 {
   "name": "business-ops",
   "private": true,
-  "description": "Business Ops: AI teammates that run the admin for UK small businesses. Started from Orgo Teammates (MIT); runs on OpenRouter models with our own app connections.",
+  "description": "Business Ops: AI teammates that run the admin for UK small businesses. Runs on OpenRouter models with our own app connections.",
   "workspaces": [
     "server",
     "web"
