@@ -1,6 +1,6 @@
 # Architecture
 
-Business Ops is a web app (`web/`) plus a Node server (`server/`) that runs every Bot's agent loop. Models come from OpenRouter through the OpenAI Responses API. App connections are our own code in `server/src/integrations/`.
+Business Ops is a web app (`web/`) plus a Node server (`server/`) that runs every Bot's agent loop. Models are Claude, from Anthropic directly (or OpenRouter), behind an OpenAI Responses-style client set up in `server/src/llm.ts`. App connections are our own code in `server/src/integrations/`.
 
 ## Components
 

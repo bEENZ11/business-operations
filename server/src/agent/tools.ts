@@ -202,14 +202,14 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'spawn_subagent',
-    description: 'Start a subagent: a helper copy of you with its own context, to work on one goal in parallel (e.g. research one company each). It reports back to you as a message when done. Max 4 at a time.',
-    parameters: obj({ goal: { type: 'string', description: 'Self-contained task with everything the subagent needs to know' }, label: { type: 'string', description: 'Short name, e.g. "Acme research"' } }, ['goal']),
+    description: 'Start a subagent: a helper copy of you with its own context, to work on one goal in parallel (e.g. research one company each), or to take on one tricky case with the most capable model. It reports back to you as a message when done. Max 4 at a time.',
+    parameters: obj({ goal: { type: 'string', description: 'Self-contained task with everything the subagent needs to know' }, label: { type: 'string', description: 'Short name, e.g. "Acme research"' }, tricky: { type: 'boolean', description: 'True for a genuinely tricky case (a complaint, a dispute, an unusual quote, a hard judgement call): the helper runs on the most capable and most expensive model. Leave false for routine work.' } }, ['goal']),
     activity: 'messaging_named',
     label: 'Starting a helper',
     impl: async (a, ctx) => {
       if (ctx.depth >= 2) return { output: 'Subagents cannot start more subagents. Do the work yourself.' };
       try {
-        const sub = createSubagent(ctx.botId, String(a.goal), a.label);
+        const sub = createSubagent(ctx.botId, String(a.goal), a.label, { tricky: a.tricky === true });
         ctx.enqueueBotMessage(ctx.botId, sub.id, String(a.goal), ctx.depth + 1);
         return { output: JSON.stringify({ ok: true, subagent_id: sub.id, name: sub.name, note: 'It will report back to you as a message. Continue with other work or end your turn.' }), summary: `Started ${sub.name}` };
       } catch (e: any) {

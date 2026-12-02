@@ -1,23 +1,26 @@
-// Smoke test: starts the real server against a fake OpenRouter and walks through sign-up, chat, tool use,
+// Smoke test: starts the real server against a fake model provider and walks through sign-up, chat, tool use,
 // the Library and the app-connection approval flow. Needs no API keys and costs nothing.
-// Run with: npm run test:smoke
+// Run with: npm run test:smoke (Anthropic, then OpenRouter). SMOKE_PROVIDER=openrouter runs just one.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startFakeOpenRouter } from './fake-openrouter.mjs';
+import { startFakeAnthropic } from './fake-anthropic.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'business-ops-smoke-'));
-const fake = await startFakeOpenRouter();
+const provider = process.env.SMOKE_PROVIDER === 'openrouter' ? 'openrouter' : 'anthropic';
+const fake = provider === 'anthropic' ? await startFakeAnthropic() : await startFakeOpenRouter();
 const port = 18000 + Math.floor(Math.random() * 1000);
 const base = `http://localhost:${port}`;
 
 const env = {
   ...process.env,
-  OPENROUTER_API_KEY: 'sk-or-test',
-  LLM_BASE_URL: fake.url,
+  LLM_PROVIDER: provider,
+  ...(provider === 'anthropic' ? { ANTHROPIC_API_KEY: 'sk-ant-test', ANTHROPIC_BASE_URL: fake.url } : { OPENROUTER_API_KEY: 'sk-or-test', LLM_BASE_URL: fake.url }),
+  LLM_MODEL_LIGHT: 'test/light',
   LLM_MODEL: 'test/everyday',
   LLM_MODEL_HEAVY: 'test/heavy',
   SESSION_SECRET: 'x'.repeat(64),
@@ -61,12 +64,12 @@ async function waitFor(fn, what, ms = 15000) {
 }
 
 try {
-  console.log('Business Ops smoke test\n');
+  console.log(`Business Ops smoke test (${provider})\n`);
   await waitFor(async () => (await fetch(`${base}/api/health`).catch(() => null))?.ok, 'server to start');
 
-  await step('health reports OpenRouter models', async () => {
+  await step(`health reports the ${provider} models`, async () => {
     const h = await (await api('/api/health')).json();
-    assert(h.provider === 'openrouter' && h.model === 'test/everyday' && h.heavyModel === 'test/heavy', JSON.stringify(h));
+    assert(h.provider === provider && h.lightModel === 'test/light' && h.model === 'test/everyday' && h.heavyModel === 'test/heavy', JSON.stringify(h));
   });
 
   await step('sign-up rejects a short password', async () => {
@@ -107,8 +110,14 @@ try {
     assert(text === 'Hello! You said: Hi there', text);
     const req = fake.requests.at(-1);
     assert(req.body.model === 'test/everyday', `model ${req.body.model}`);
-    assert(req.headers.authorization === 'Bearer sk-or-test', 'missing OpenRouter key');
-    assert(req.headers['x-title'] === 'Business Ops', `x-title ${req.headers['x-title']}`);
+    if (provider === 'anthropic') {
+      assert(req.headers['x-api-key'] === 'sk-ant-test' || req.headers.authorization === 'Bearer sk-ant-test', 'missing Anthropic key');
+      assert(typeof req.body.system === 'string' && req.body.system.length > 0, 'system prompt not sent as system');
+      assert(req.body.messages.at(-1).role === 'user', 'last message should be the user');
+    } else {
+      assert(req.headers.authorization === 'Bearer sk-or-test', 'missing OpenRouter key');
+      assert(req.headers['x-title'] === 'Business Ops', `x-title ${req.headers['x-title']}`);
+    }
     const names = req.body.tools.map((t) => t.name ?? t.type);
     assert(names.includes('save_file') && names.includes('web_search'), names.join(','));
     assert(!names.some((n) => /computer_|shell|open_browser|x_search|COMPOSIO|request_app_connection/.test(n)), `old tools still offered: ${names.join(',')}`);
@@ -123,6 +132,28 @@ try {
     const { url } = await (await api(`/api/bots/${botId}/files/download`, { method: 'POST', body: JSON.stringify({ path: 'smoke-test.md' }) })).json();
     const file = await (await api(url)).text();
     assert(file.includes('Saved by the fake model.'), file);
+    if (provider === 'anthropic') {
+      // Claude's thinking block must go back unchanged, before the tool call, with the tool result after it.
+      const req = fake.requests.at(-1);
+      const msgs = req.body.messages;
+      const asst = msgs.at(-2);
+      assert(asst.role === 'assistant' && asst.content[0].type === 'thinking' && asst.content[0].signature && asst.content[1].type === 'tool_use', JSON.stringify(asst));
+      const result = msgs.at(-1).content[0];
+      assert(result.type === 'tool_result' && result.tool_use_id === asst.content[1].id, JSON.stringify(msgs.at(-1)));
+    }
+  });
+
+  await step('models: Low effort uses the light model, Max the heavy one', async () => {
+    const setEffort = (effort) => api(`/api/bots/${botId}`, { method: 'PATCH', body: JSON.stringify({ effort }) });
+    for (const [effort, model] of [['low', 'test/light'], ['xhigh', 'test/heavy'], ['medium', 'test/everyday']]) {
+      const r = await setEffort(effort);
+      assert(r.ok, `PATCH effort gave ${r.status}`);
+      const before = fake.requests.length;
+      await api(`/api/bots/${botId}/messages`, { method: 'POST', body: JSON.stringify({ text: `Hi on ${effort}` }) });
+      await waitFor(async () => (await lastAssistant())?.includes(`Hi on ${effort}`), `a reply on ${effort}`);
+      const req = fake.requests.slice(before).find((q) => q.body.stream);
+      assert(req?.body.model === model, `${effort} used ${req?.body.model}, expected ${model}`);
+    }
   });
 
   await step('Library refuses paths outside the Bot folder', async () => {
@@ -135,7 +166,7 @@ try {
     assert(Array.isArray(r.apps) && r.total === 0, JSON.stringify(r));
   });
 
-  await step('old Orgo, computer and voice endpoints are gone', async () => {
+  await step('old computer and voice endpoints are gone', async () => {
     for (const p of ['/api/computer', '/api/voice/options', '/api/auth/google/start']) {
       const r = await api(p);
       assert(r.status === 404 || r.headers.get('content-type')?.includes('text/html'), `${p} still answers ${r.status}`);

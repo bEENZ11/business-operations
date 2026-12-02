@@ -1,7 +1,7 @@
 {
   "name": "business-ops",
   "private": true,
-  "description": "Business Ops: AI teammates that run the admin for UK small businesses. Started from Orgo Teammates (MIT); runs on OpenRouter models with our own app connections.",
+  "description": "Business Ops: AI teammates that run the admin for UK small businesses. Runs on Claude (directly or through OpenRouter) with our own app connections.",
   "workspaces": [
     "server",
     "web"
@@ -11,7 +11,7 @@
     "build": "npm run build -w web && npm run build -w server",
     "start": "npm run start -w server",
     "typecheck": "npm run typecheck -w server && npm run typecheck -w web",
-    "test:smoke": "node tests/smoke.mjs"
+    "test:smoke": "node tests/smoke.mjs && SMOKE_PROVIDER=openrouter node tests/smoke.mjs"
   },
   "engines": {
     "node": ">=22"

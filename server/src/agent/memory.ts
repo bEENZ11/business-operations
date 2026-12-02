@@ -153,7 +153,7 @@ export function renderTranscript(items: any[], maxChars = 200_000): string {
 async function compactWithSummary(old: any[]): Promise<any[]> {
   const transcript = renderTranscript(old);
   const res: any = await ai.responses.create({
-    model: llm.model,
+    model: llm.lightModel,
     input: [{ role: 'system', content: SUMMARY_PROMPT }, { role: 'user', content: transcript }],
     store: false,
     reasoning: { effort: 'low' },
@@ -279,7 +279,7 @@ export async function consolidateBot(botId: string, opts: { upTo?: number } = {}
 
   const existing = (db.prepare('SELECT text FROM memories WHERE bot_id=? ORDER BY created_at DESC LIMIT 200').all(botId) as any[]).map((m) => m.text as string);
   const res: any = await ai.responses.create({
-    model: llm.model,
+    model: llm.lightModel,
     input: [
       { role: 'system', content: CONSOLIDATE_PROMPT },
       { role: 'user', content: `EXISTING MEMORIES:\n${existing.length ? existing.map((t) => `- ${t}`).join('\n') : '(none)'}\n\nRECENT CONVERSATION:\n${transcript}` },

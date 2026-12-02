@@ -16,6 +16,16 @@ function req(name: string): string {
   return v;
 }
 
+/** Which AI provider to use, and a clear error if its key is missing. */
+function llmProvider(): 'anthropic' | 'openrouter' {
+  const set = (process.env.LLM_PROVIDER ?? '').trim().toLowerCase();
+  const p = set || (process.env.ANTHROPIC_API_KEY ? 'anthropic' : process.env.OPENROUTER_API_KEY ? 'openrouter' : 'anthropic');
+  if (p !== 'anthropic' && p !== 'openrouter') throw new Error(`LLM_PROVIDER must be "anthropic" or "openrouter", not "${set}"`);
+  const key = p === 'anthropic' ? 'ANTHROPIC_API_KEY' : 'OPENROUTER_API_KEY';
+  if (!process.env[key]) throw new Error(`Missing env ${key} (needed for LLM_PROVIDER=${p}). Add it to .env.`);
+  return p;
+}
+
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 const isLoopbackUrl = (u: string) => {
   try { return LOOPBACK_HOSTS.has(new URL(u).hostname); } catch { return false; }
@@ -32,13 +42,18 @@ export const env = {
   /** Public URL of this server, used for app-connection (OAuth) callbacks. */
   serverUrl,
   /**
-   * AI models, through OpenRouter (one account, many models; see llm.ts). LLM_MODEL does everyday work,
-   * LLM_MODEL_HEAVY the harder jobs. LLM_BASE_URL can later point at a self-hosted OpenAI-compatible server.
+   * AI models (see llm.ts). LLM_PROVIDER picks Anthropic (Claude directly, ANTHROPIC_API_KEY) or OpenRouter
+   * (OPENROUTER_API_KEY). Left unset, it's Anthropic when an Anthropic key is present. The three model
+   * settings are optional; each provider has Claude Haiku, Sonnet and Opus as defaults.
    */
-  openrouterKey: req('OPENROUTER_API_KEY'),
+  llmProvider: llmProvider(),
+  anthropicKey: process.env.ANTHROPIC_API_KEY || undefined,
+  anthropicBaseUrl: process.env.ANTHROPIC_BASE_URL || undefined,
+  openrouterKey: process.env.OPENROUTER_API_KEY || undefined,
   llmBaseUrl: process.env.LLM_BASE_URL ?? 'https://openrouter.ai/api/v1',
-  llmModel: process.env.LLM_MODEL ?? 'qwen/qwen3.8-flash',
-  llmModelHeavy: process.env.LLM_MODEL_HEAVY ?? 'anthropic/claude-sonnet-5.5',
+  llmModelLight: process.env.LLM_MODEL_LIGHT || undefined,
+  llmModel: process.env.LLM_MODEL || undefined,
+  llmModelHeavy: process.env.LLM_MODEL_HEAVY || undefined,
   /** Name sent to OpenRouter so usage shows up against this app in its dashboard. */
   appName: process.env.APP_NAME ?? 'Business Ops',
   sessionSecret: req('SESSION_SECRET'),

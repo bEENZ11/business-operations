@@ -1,9 +1,12 @@
 // In-process check of the approval flow for app-connection tools, using a pretend "demo" integration and the
-// fake OpenRouter. Run by tests/smoke.mjs (needs the same env), or directly: npx tsx tests/approvals.mts
+// fake model provider. Run by tests/smoke.mjs (needs the same env), or directly: npx tsx tests/approvals.mts
 import { startFakeOpenRouter } from './fake-openrouter.mjs';
+import { startFakeAnthropic } from './fake-anthropic.mjs';
 
-const fake = await startFakeOpenRouter();
-process.env.LLM_BASE_URL = fake.url;
+const anthropic = process.env.LLM_PROVIDER !== 'openrouter';
+const fake: any = anthropic ? await startFakeAnthropic() : await startFakeOpenRouter();
+if (anthropic) process.env.ANTHROPIC_BASE_URL = fake.url;
+else process.env.LLM_BASE_URL = fake.url;
 
 const { db, now } = await import('../server/src/db.js');
 const { registerIntegration } = await import('../server/src/integrations/index.js');
