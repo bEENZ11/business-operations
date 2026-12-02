@@ -16,17 +16,23 @@ Both documents above were written when the plan was to keep Orgo (the bots' comp
 
 Where the documents mention Orgo or Composio, read them with this in mind. Accounts needed now: GitHub, OpenRouter, and a spare Gmail account for the demo. Orgo and Composio accounts are no longer needed.
 
+## Models (2 December 2026)
+
+We've since moved from Qwen on OpenRouter to Claude, called directly with an Anthropic key: Haiku for the enquiries bot, Sonnet for the marketing bot and the Chief of Staff, and Opus only for tricky cases. OpenRouter is still available as a setting (`LLM_PROVIDER=openrouter`).
+
 ## Progress
 
 | Step | Status |
 | --- | --- |
 | Private repo with the starting code | Done |
-| Swap the AI to OpenRouter | Done |
+| Swap the AI to OpenRouter | Done (later moved to Anthropic directly) |
 | Remove Orgo, Composio and xAI | Done |
 | Email and password sign-in | Done |
 | Plug-in point for our own app connections | Done (`server/src/integrations/`) |
 | Smoke test that runs the chat loop with no keys | Done (`npm run test:smoke`) |
-| First run on Matt's Mac with a real OpenRouter key | **Next** |
+| Claude models direct from Anthropic: Haiku, Sonnet, Opus for tricky cases | Done |
+| Setup guide for a second developer (`docs/SETUP.md`) | Done |
+| First run on Matt's Mac with a real Anthropic key | **Next** |
 | Gmail connection (read enquiries, save draft replies) | To do |
 | Google Sheets (price list) and Google Calendar (survey slots) | To do |
 | Watchable browser in a container | To do |

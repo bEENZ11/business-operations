@@ -4,12 +4,12 @@ AI teammates that take the admin off UK small business owners' plates, from enqu
 
 This is a private working repository for Matt and Craig. The plan and progress live in [`docs/plan/`](docs/plan/README.md), and [`CLAUDE.md`](CLAUDE.md) has the context any developer or Claude session needs before changing code.
 
-> Started from [Orgo Teammates](https://github.com/nickvasilescu/orgo-teammates) by Nick Vasilescu (MIT licence, kept in `LICENSE`). We've since removed its third-party services (Orgo computers, Composio app connections and sign-in, xAI models and voice) and run the bots on OpenRouter with our own app connections.
+> Started from [Orgo Teammates](https://github.com/nickvasilescu/orgo-teammates) by Nick Vasilescu (MIT licence, kept in `LICENSE`). We've since removed its third-party services (Orgo computers, Composio app connections and sign-in, xAI models and voice) and run the bots on Claude with our own app connections.
 
 ## What it does today
 
 - **Bots with roles.** Each Bot has a name, look, instructions, thinking effort, skills and memories. One is your primary point of contact.
-- **AI through OpenRouter.** A cheap model (Qwen by default) for everyday work, a stronger one (Claude by default) for high-effort Bots and anything with an image. Both are settings, not code.
+- **Claude models, matched to the job.** Claude Haiku for high-volume work like sorting enquiries, Claude Sonnet for everyday work, and Claude Opus for the tricky cases, picked by each Bot's Thinking effort. Anthropic directly by default, or OpenRouter, as a setting rather than code.
 - **Teamwork.** Bots hand work to each other, start helper subagents and join group chats.
 - **Routines and check-ins.** Scheduled jobs, plus check-ins from the primary Bot at times you pick.
 - **Memory.** Durable facts, recall, and automatic summarising of long conversations.
@@ -35,7 +35,7 @@ cp .env.example .env
 openssl rand -hex 32        # paste into SESSION_SECRET in .env
 ```
 
-Add your `OPENROUTER_API_KEY` to `.env` (set a credit limit on it at openrouter.ai). Leave `DEV_LOGIN=1` for local testing.
+Add your `ANTHROPIC_API_KEY` to `.env` (set a spend limit on it at console.anthropic.com). Leave `DEV_LOGIN=1` for local testing. Step-by-step for a new developer: [`docs/SETUP.md`](docs/SETUP.md).
 
 ```bash
 npm run dev -w server       # terminal 1: API on http://localhost:8787
@@ -55,7 +55,7 @@ npm start                   # serves the web app and API on http://localhost:878
 
 ```bash
 npm run typecheck           # both workspaces
-npm run test:smoke          # full chat loop against a fake OpenRouter: no keys, no cost
+npm run test:smoke          # full chat loop against fake Anthropic and OpenRouter servers: no keys, no cost
 ```
 
 How the pieces fit together: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Safe deployment: [`SECURITY.md`](SECURITY.md).

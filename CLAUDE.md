@@ -22,7 +22,8 @@ The full plan lives in `docs/plan/`. Read `docs/plan/README.md` for where things
 ## How it's built
 
 - `server/` is Node + TypeScript (Hono, SQLite via better-sqlite3). `web/` is React + Vite + zustand. Shared types live in `server/src/types.ts` (imported by the web app as `@shared/types`).
-- **AI models:** only through OpenRouter, using the OpenAI Responses API, configured in one place: `server/src/llm.ts`. `LLM_MODEL` (Qwen) does everyday work; `LLM_MODEL_HEAVY` (Claude) takes high-effort bots and anything with an image. `LLM_BASE_URL` can later point at a self-hosted model server without code changes.
+- **AI models:** Claude, configured in one place: `server/src/llm.ts`. By default we call Anthropic directly with `ANTHROPIC_API_KEY` (`server/src/llm-anthropic.ts` translates to the Messages API); `LLM_PROVIDER=openrouter` switches to OpenRouter with no code changes. The agent loop itself speaks the OpenAI Responses API shape, and stored history uses Responses items, with Claude's original blocks kept under `anthropic` so thinking and search results can be replayed unchanged.
+- **Which model a bot uses** comes from its Thinking effort: Low uses Haiku (`LLM_MODEL_LIGHT`), Medium and High use Sonnet (`LLM_MODEL`), Max uses Opus (`LLM_MODEL_HEAVY`). A bot can hand one tricky case to an Opus helper with `spawn_subagent`'s `tricky` option. Plan: enquiries bot on Low, marketing bot and Chief of Staff on Medium.
 - **Agent loop:** `server/src/agent/loop.ts`. Each bot has a serial queue; each turn streams the model, runs tool calls (pausing for approval where needed), and repeats.
 - **Built-in tools:** `server/src/agent/tools.ts` (memory, routines, tasks, Library files, bot-to-bot messages, subagents, group chats, questions to the user).
 - **App connections (our own):** `server/src/integrations/`. Each integration exports an `Integration` (see `types.ts`) and is listed in `index.ts`. Tool names must start with the integration id, e.g. `gmail_create_draft`. Mark a tool `readOnly: true` only if it never changes anything; everything else needs approval by default. None are built yet: Gmail, Google Calendar and Google Sheets come first.
@@ -34,16 +35,18 @@ The full plan lives in `docs/plan/`. Read `docs/plan/README.md` for where things
 ## Working conventions
 
 - UK English in everything user-facing (bots are told to write in UK English too).
-- Keep changes small and on a branch; open a pull request into `main`.
-- Run `npm run typecheck` and `npm run test:smoke` before pushing. The smoke test runs the whole chat loop against a fake OpenRouter, so it needs no keys and costs nothing.
+- Keep changes small and on a branch; open a pull request into `business-ops-base` (our working branch; `main` is behind it).
+- Run `npm run typecheck` and `npm run test:smoke` before pushing. The smoke test runs the whole chat loop against a fake Anthropic and a fake OpenRouter, so it needs no keys and costs nothing.
 - Never commit `.env`, keys, real client data or the `data/` folder.
 - Keep the MIT licence and `THIRD_PARTY_NOTICES.md` intact; this project started from Nick Vasilescu's Orgo Teammates.
 
 ## Running it
 
+New to the project (Craig, this is you)? Follow [`docs/SETUP.md`](docs/SETUP.md). The short version:
+
 ```
 npm ci
-cp .env.example .env      # add OPENROUTER_API_KEY and SESSION_SECRET (openssl rand -hex 32)
+cp .env.example .env      # add ANTHROPIC_API_KEY and SESSION_SECRET (openssl rand -hex 32)
 npm run dev -w server     # terminal 1
 npm run dev -w web        # terminal 2, then open http://localhost:5173
 ```

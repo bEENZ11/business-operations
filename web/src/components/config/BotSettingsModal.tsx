@@ -18,10 +18,10 @@ const EFFORTS: { value: Bot['effort']; label: string }[] = [
 ];
 
 const EFFORT_HINT: Record<Bot['effort'], string> = {
-  low: 'Fastest replies. Good for quick lookups and chit-chat.',
-  medium: 'A good balance for most work.',
-  high: 'Thinks longer before acting. Better for tricky, multi-step work.',
-  xhigh: 'Thinks the longest. Slowest, for the hardest problems.',
+  low: 'Runs on Claude Haiku, the fastest and cheapest model. Good for sorting enquiries and quick lookups.',
+  medium: 'Runs on Claude Sonnet. A good balance for most work, such as marketing and planning.',
+  high: 'Runs on Claude Sonnet and thinks longer before acting. Better for tricky, multi-step work.',
+  xhigh: 'Runs on Claude Opus, the most capable and most expensive model. Keep it for the hardest problems.',
 };
 
 export function BotSettingsModal() {

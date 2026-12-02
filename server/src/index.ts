@@ -23,7 +23,7 @@ initRooms();
 const app = new Hono();
 // Cookie auth: reject cross-origin form/text POSTs (JSON requests already need a CORS preflight, which we never allow).
 app.use('/api/*', csrf({ origin: env.trustedOrigins }));
-app.get('/api/health', (c) => c.json({ ok: true, provider: llm.provider, model: llm.model, heavyModel: llm.heavyModel }));
+app.get('/api/health', (c) => c.json({ ok: true, provider: llm.provider, lightModel: llm.lightModel, model: llm.model, heavyModel: llm.heavyModel }));
 app.route('/api/checkins', checkinsApi);
 app.route('/api/rooms', roomsApi);
 app.route('/api', api);
@@ -36,7 +36,7 @@ if (fs.existsSync(webDist)) {
   app.get('*', (c) => c.html(fs.readFileSync(path.join(webDist, 'index.html'), 'utf8')));
 }
 
-serve({ fetch: app.fetch, port: env.port, hostname: env.host }, (info) => console.log(`[business-ops] server on http://${env.host.includes(':') ? `[${env.host}]` : env.host}:${info.port} (OpenRouter: ${llm.model}, heavy ${llm.heavyModel})`));
+serve({ fetch: app.fetch, port: env.port, hostname: env.host }, (info) => console.log(`[business-ops] server on http://${env.host.includes(':') ? `[${env.host}]` : env.host}:${info.port} (${llm.provider}: light ${llm.lightModel}, everyday ${llm.model}, heavy ${llm.heavyModel})`));
 if (!env.allowedEmails.length && !env.openSignup) console.warn('[auth] ALLOWED_EMAILS is not set and SERVER_URL is not localhost: new sign-ups are disabled.');
 if (env.devLoginRequested && !env.devLogin) console.warn('[auth] DEV_LOGIN=1 ignored: dev sign-in only works when HOST is loopback and SERVER_URL is a localhost URL.');
 // TEAMMATES_NO_SCHEDULER=1 for extra dev/test servers sharing a database copy, so routines don't fire twice.
